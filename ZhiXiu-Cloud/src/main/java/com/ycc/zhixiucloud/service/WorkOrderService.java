@@ -1,6 +1,7 @@
 package com.ycc.zhixiucloud.service;
 
 import com.ycc.zhixiucloud.common.result.PageResult;
+import com.ycc.zhixiucloud.entity.WorkOrder;
 import com.ycc.zhixiucloud.request.AdminOrderQueryRequestVO;
 import com.ycc.zhixiucloud.request.ArriveOrderRequestVO;
 import com.ycc.zhixiucloud.request.CancelOrderRequestVO;
@@ -126,6 +127,9 @@ public interface WorkOrderService {
      */
     void confirmByOwner(Long id);
 
+    /** 管家在办理事务内确认完工，返回状态机更新后的工单。 */
+    WorkOrder confirmForConcierge(Long id);
+
     /**
      * 师傅待接单列表。
      *
@@ -179,6 +183,9 @@ public interface WorkOrderService {
      * @throws org.springframework.security.access.AccessDeniedException 工单不在当前师傅名下
      */
     void arrive(Long id, ArriveOrderRequestVO requestVO);
+
+    /** 管家按本人到场声明执行状态流转，沿用定位可选规则。 */
+    WorkOrder arriveForConcierge(Long id);
 
     /**
      * 师傅暂停工单：GOING -&gt; PAUSED。

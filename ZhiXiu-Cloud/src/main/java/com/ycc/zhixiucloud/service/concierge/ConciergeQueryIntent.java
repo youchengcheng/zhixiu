@@ -31,6 +31,13 @@ final class ConciergeQueryIntent {
     private final ConciergeToolModel model;
 
     Decision decide(String content, Long pageId, String role, Query previous) {
+        // 已明确的办理命令直接进入同一鉴权与执行链路，减少模型把肯定指令误判为查询的机会。
+        var explicitOperation = ConciergeOperationCommand.explicit(content, pageId);
+        if (explicitOperation != null && (explicitOperation.code() != null || explicitOperation.pageOrderId() != null
+                || explicitOperation.action().self())) {
+            return new Decision(null, null, explicitOperation);
+        }
+
         // 模型只需知道当前是否有明确对象。具体页面 ID 和旧查询条件留在后端继承。
         String context = "角色：" + role;
         if (pageId != null) context += "；页面有明确工单";
@@ -50,6 +57,8 @@ final class ConciergeQueryIntent {
             case ConciergeToolModel.ORDERS -> orderList(model.arguments(call, OrderArgs.class), previous);
             case ConciergeToolModel.DETAIL -> detail(model.arguments(call, DetailArgs.class), content, pageId, previous);
             case ConciergeToolModel.LOAD -> load(model.arguments(call, LoadArgs.class), previous);
+            case ConciergeToolModel.OPERATION -> new Decision(null, null, ConciergeOperationCommand.verify(
+                    model.arguments(call, ConciergeOperationCommand.Arguments.class), content, pageId));
             case ConciergeToolModel.ROUTE -> new Decision(null,
                     Objects.requireNonNullElse(model.arguments(call, RouteArgs.class).route(), Route.UNSUPPORTED));
             default -> throw new ModelFailure();
@@ -227,7 +236,11 @@ final class ConciergeQueryIntent {
         }
     }
 
-    record Decision(Query query, Route route) {}
+    record Decision(Query query, Route route, ConciergeOperationCommand operation) {
+        Decision(Query query, Route route) {
+            this(query, route, null);
+        }
+    }
 
     record OrderArgs(Status status, PeriodChoice period, String fromDate, String toDate, String workerName,
                      Boolean groupByWorker, Boolean mine, Boolean inheritPrevious) {}

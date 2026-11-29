@@ -1,5 +1,6 @@
 package com.ycc.zhixiucloud.service;
 
+import com.ycc.zhixiucloud.entity.WorkOrder;
 import com.ycc.zhixiucloud.request.AssignOrderRequestVO;
 import com.ycc.zhixiucloud.request.ReassignOrderRequestVO;
 import com.ycc.zhixiucloud.response.RecommendWorkerResponseVO;
@@ -55,6 +56,9 @@ public interface AssignService {
      *         未派给当前师傅或状态不符（2002）
      */
     void accept(Long orderId);
+
+    /** 管家在办理事务内接单。Redis 收尾由已提交的回执驱动。 */
+    WorkOrder acceptForConcierge(Long orderId);
 
     /**
      * 管理员手动派单：PENDING -&gt; ASSIGNED。

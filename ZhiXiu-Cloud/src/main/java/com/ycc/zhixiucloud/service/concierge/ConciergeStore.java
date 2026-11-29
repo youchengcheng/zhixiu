@@ -33,7 +33,8 @@ public class ConciergeStore {
 
     private static final String OWNER = "user_id = ? AND role_code = ?";
     private static final String MESSAGES = """
-            SELECT id, request_id, user_content, context_order_id, answer, citations, query_spec, state, create_time
+            SELECT id, request_id, user_content, context_order_id, answer, citations, query_spec, state, create_time,
+                (SELECT op.id FROM ai_concierge_operation op WHERE op.message_id = ai_concierge_message.id) operation_id
             FROM ai_concierge_message WHERE session_id = ?
             """;
 
@@ -139,7 +140,8 @@ public class ConciergeStore {
         var message = new Message(row.getLong("id"), row.getString("request_id"), row.getString("user_content"),
                 row.getObject("context_order_id", Long.class), query == null ? row.getString("answer") : null,
                 items, query != null,
-                row.getString("state"), row.getObject("create_time", LocalDateTime.class), null);
+                row.getString("state"), row.getObject("create_time", LocalDateTime.class), null,
+                row.getObject("operation_id", Long.class));
         return new SavedMessage(message, query == null ? null : decode(query, new TypeReference<>() {}));
     }
 

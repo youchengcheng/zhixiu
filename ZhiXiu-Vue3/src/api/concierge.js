@@ -16,3 +16,11 @@ export const fetchConciergeTable = (id, messageId, pageNum = 1) =>
 
 export const streamConciergeChat = (id, payload, callbacks) =>
   openJsonEventStream(SESSIONS + '/' + id + '/chat', payload, callbacks)
+
+const operationPath = (id, operationId) => SESSIONS + '/' + id + '/operations/' + operationId
+
+export const fetchConciergeOperation = (id, operationId, pageNum = 1) =>
+  http.get(operationPath(id, operationId), { params: { pageNum } })
+
+export const selectConciergeOperation = (id, operationId, targetId, callbacks) =>
+  openJsonEventStream(operationPath(id, operationId) + '/select', { targetId }, callbacks)

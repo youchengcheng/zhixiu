@@ -29,6 +29,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
@@ -219,6 +220,21 @@ public class MaintenanceWorkerServiceImpl implements MaintenanceWorkerService {
                 worker.getId(), worker.getWorkerNo(), requestVO.getAuditStatus(), requestVO.getAuditRemark());
     }
 
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public MaintenanceWorker approvePendingForConcierge(Long id) {
+        MaintenanceWorker worker = requireWorker(id);
+        // 「仍待审核」随 UPDATE 一起校验，防止另一位管理员刚处理完又被管家覆盖。
+        int changed = maintenanceWorkerMapper.update(null, Wrappers.<MaintenanceWorker>lambdaUpdate()
+                .eq(MaintenanceWorker::getId, id)
+                .eq(MaintenanceWorker::getAuditStatus, AuditStatusEnum.PENDING.getCode())
+                .set(MaintenanceWorker::getAuditStatus, AuditStatusEnum.PASSED.getCode())
+                .set(MaintenanceWorker::getAuditRemark, null)
+                .set(MaintenanceWorker::getWorkStatus, WorkStatusEnum.OFFLINE.getCode()));
+        if (changed != 1) throw BizException.of(ResultCode.CONFLICT, "该师傅的审核状态已变化");
+        return worker;
+    }
+
     /**
      * 管理端调整指定师傅的工作状态，仅允许「在线」和「禁用」两种操作。
      *
@@ -340,27 +356,43 @@ public class MaintenanceWorkerServiceImpl implements MaintenanceWorkerService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void switchWorkStatus(Integer workStatus) {
+        validateSelfStatus(workStatus);
+        MaintenanceWorker worker = requireCurrentWorker();
+        updateWorkStatus(worker, workStatus);
+        // 原师傅入口沿用即时同步。
+        if (Integer.valueOf(WorkStatusEnum.ONLINE.getCode()).equals(workStatus)) {
+            workerPresenceService.online(worker.getId(), workStatus, worker.getCurrentLoad());
+        } else {
+            workerPresenceService.offline(worker.getId());
+        }
+        log.info("师傅切换在线状态：workerId={}, workStatus={}", worker.getId(), workStatus);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public MaintenanceWorker switchStatusForConcierge(Integer workStatus) {
+        validateSelfStatus(workStatus);
+        MaintenanceWorker worker = requireCurrentWorker();
+        // 校验旧值，避免正在办理时覆盖管理员的禁用或另一处状态变更。
+        if (!workStatus.equals(worker.getWorkStatus())) {
+            int changed = maintenanceWorkerMapper.update(null, Wrappers.<MaintenanceWorker>lambdaUpdate()
+                    .eq(MaintenanceWorker::getId, worker.getId())
+                    .eq(MaintenanceWorker::getAuditStatus, AuditStatusEnum.PASSED.getCode())
+                    .eq(MaintenanceWorker::getWorkStatus, worker.getWorkStatus())
+                    .set(MaintenanceWorker::getWorkStatus, workStatus));
+            if (changed != 1) throw BizException.of(ResultCode.CONFLICT, "师傅工作状态已变化");
+            worker.setWorkStatus(workStatus);
+        }
+        return worker;
+    }
+
+    private static void validateSelfStatus(Integer workStatus) {
         // 仅允许在线/离线两种切换
         if (workStatus == null || (!Integer.valueOf(WorkStatusEnum.ONLINE.getCode()).equals(workStatus)
                 && !Integer.valueOf(WorkStatusEnum.OFFLINE.getCode()).equals(workStatus))) {
             // 抛出参数错误
             throw BizException.of(ResultCode.PARAM_ERROR, "在线状态取值 1 在线 / 2 离线");
         }
-        // 取当前登录师傅档案
-        MaintenanceWorker worker = requireCurrentWorker();
-        // 更新库中工作状态并同步内存实体
-        updateWorkStatus(worker, workStatus);
-        // 在线则写入心跳
-        if (Integer.valueOf(WorkStatusEnum.ONLINE.getCode()).equals(workStatus)) {
-            // 写入在线心跳
-            workerPresenceService.online(worker.getId(), workStatus, worker.getCurrentLoad());
-        // 离线则删除心跳
-        } else {
-            // 删除在线心跳
-            workerPresenceService.offline(worker.getId());
-        }
-        // 记录状态切换
-        log.info("师傅切换在线状态：workerId={}, workStatus={}", worker.getId(), workStatus);
     }
 
     /**

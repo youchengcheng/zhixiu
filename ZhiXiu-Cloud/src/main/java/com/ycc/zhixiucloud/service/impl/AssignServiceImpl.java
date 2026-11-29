@@ -31,6 +31,8 @@ import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
@@ -167,6 +169,19 @@ public class AssignServiceImpl implements AssignService {
      */
     @Override
     public void accept(Long orderId) {
+        WorkOrder order = acceptAssignedOrder(orderId);
+        // 原接单入口在状态机提交后同步 Redis，保留已有行为。
+        afterAccepted(order, order.getAcceptedWorkerId());
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public WorkOrder acceptForConcierge(Long orderId) {
+        // 办理回执尚在写入，缓存与榜单由外层事务提交后恢复。
+        return acceptAssignedOrder(orderId);
+    }
+
+    private WorkOrder acceptAssignedOrder(Long orderId) {
         // 校验当前账号为可用师傅
         MaintenanceWorker worker = maintenanceWorkerService.requireCurrentWorker();
         // 读取工单
@@ -182,8 +197,7 @@ public class AssignServiceImpl implements AssignService {
         // 走状态机执行接单流转
         workOrderStateMachine.transition(order, OrderActionEnum.ACCEPT, SecurityUtils.currentUserId(),
                 OperatorTypeEnum.WORKER, "师傅接受派单");
-        // 收尾：清理缓存、加榜、刷心跳
-        afterAccepted(order, worker.getId());
+        return order;
     }
 
     /**

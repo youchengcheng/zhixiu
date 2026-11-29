@@ -4,7 +4,8 @@ import { useRouter } from 'vue-router'
 import { ArrowUp, ChatDotRound, Clock, Close, Plus } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import {
-  createConciergeSession, fetchConciergeTable, listConciergeHistory, listConciergeSessions, streamConciergeChat
+  createConciergeSession, fetchConciergeOperation, fetchConciergeTable, listConciergeHistory,
+  listConciergeSessions, selectConciergeOperation, streamConciergeChat
 } from '@/api/concierge'
 
 const props = defineProps({
@@ -187,7 +188,10 @@ function requestId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
-function run(turn) {
+function run(turn, targetId = null) {
+  if (activeRun || disposed) return
+  const selecting = targetId !== null
+  const previousAnswer = turn.answer
   busy.value = true
   activeRun = turn
   turn.state = 'PENDING'
@@ -196,20 +200,27 @@ function run(turn) {
   turn.table = null
   turn.link = null
   turn.error = ''
+  turn.operationError = ''
   let complete = false
   const finish = (error) => {
     if (activeRun !== turn) return
     if (!complete) {
-      turn.state = 'FAILED'
-      turn.error = error?.message || '连接中断，可以重试这条消息'
+      const message = error?.message || '连接中断，可以重试这条消息'
+      if (selecting) {
+        // 点选失败时保留办理卡，让用户可以重查候选或重试同一个目标。
+        turn.state = 'COMPLETE'
+        turn.answer = turn.operation?.receipt?.text || previousAnswer
+        turn.operationError = message
+      } else {
+        turn.state = 'FAILED'
+        turn.error = message
+      }
     }
     activeRun = null
     abort = null
     busy.value = false
   }
-  abort = streamConciergeChat(selected.value, {
-    requestId: turn.requestId, content: turn.content, orderId: turn.orderId
-  }, {
+  const callbacks = {
     onEvent(event, data) {
       // 旧请求的迟到事件不得覆盖当前回合。摘要和表格根据不同事件分别更新。
       if (activeRun !== turn) return
@@ -217,9 +228,14 @@ function run(turn) {
       if (event === 'table') turn.table = data
       if (event === 'citations') turn.citations = data.items || []
       if (event === 'link') turn.link = data
+      if (event === 'operation') {
+        turn.operation = data
+        turn.operationId = data.operationId
+      }
       if (event === 'done') {
         turn.id = data.messageId
         turn.hasTable = data.hasTable
+        turn.operationId = data.operationId || turn.operationId
         turn.state = 'COMPLETE'
         complete = true
         finish()
@@ -229,7 +245,26 @@ function run(turn) {
     },
     onDone: () => finish(),
     onError: finish
-  })
+  }
+  // 点选请求带现有办理 ID。重新发送原聊天则沿用 requestId，两条路径都由后端防止重复写入。
+  abort = selecting
+    ? selectConciergeOperation(selected.value, turn.operationId, targetId, callbacks)
+    : streamConciergeChat(selected.value, { requestId: turn.requestId, content: turn.content, orderId: turn.orderId }, callbacks)
+}
+
+async function loadOperation(turn, page = 1) {
+  if (!turn.operationId || turn.operationLoading || busy.value) return
+  turn.operationLoading = true
+  turn.operationError = ''
+  try {
+    // 从持久化办理记录恢复状态，候选与回执只允许会话归属人读取。
+    turn.operation = await fetchConciergeOperation(selected.value, turn.operationId, page)
+    turn.answer = turn.operation.receipt?.text || (turn.operation.state === 'AWAIT_TARGET' ? '请选择要办理的对象。' : '')
+  } catch (error) {
+    turn.operationError = error.message || '办理记录加载失败，请重试'
+  } finally {
+    turn.operationLoading = false
+  }
 }
 
 async function loadTable(turn, page = 1) {
@@ -388,6 +423,42 @@ function onComposerKey(event) {
                 @click="loadTable(turn)">
                 {{ turn.tableLoading ? '正在查询…' : '重新查询' }}
               </button>
+              <p v-if="turn.operationError" class="concierge-alert" role="alert">{{ turn.operationError }}</p>
+              <button v-if="turn.operationId && !turn.operation" type="button" class="concierge-link"
+                :disabled="busy || turn.operationLoading" @click="loadOperation(turn)">
+                {{ turn.operationLoading ? '正在读取…' : '查看办理记录' }}
+              </button>
+              <div v-if="turn.operation" class="concierge-results concierge-operation">
+                <template v-if="turn.operation.state === 'AWAIT_TARGET'">
+                  <ul v-if="turn.operation.candidates.length" class="concierge-targets">
+                    <li v-for="target in turn.operation.candidates" :key="target.id">
+                      <span>{{ target.label }}</span>
+                      <button type="button" class="concierge-link" :disabled="busy || turn.operationLoading"
+                        @click="run(turn, target.id)">选定并办理</button>
+                    </li>
+                  </ul>
+                  <p v-else class="concierge-muted">当前没有可办理的候选。</p>
+                  <div class="concierge-results__pages">
+                    <button v-if="turn.operation.page > 1" type="button" class="concierge-link"
+                      :disabled="busy || turn.operationLoading"
+                      @click="loadOperation(turn, turn.operation.page - 1)">上一页</button>
+                    <button v-if="turn.operation.hasMore" type="button" class="concierge-link"
+                      :disabled="busy || turn.operationLoading"
+                      @click="loadOperation(turn, turn.operation.page + 1)">下一页</button>
+                    <button type="button" class="concierge-link" :disabled="busy || turn.operationLoading"
+                      @click="loadOperation(turn, turn.operation.page)">刷新候选</button>
+                  </div>
+                </template>
+                <template v-else-if="turn.operation.receipt">
+                  <button type="button" class="concierge-link"
+                    @click="navigate(turn.operation.receipt.path)">打开业务页面</button>
+                  <button v-if="turn.operation.cachePending" type="button" class="concierge-link"
+                    :disabled="busy" @click="run(turn)">重试状态同步</button>
+                </template>
+                <button v-else type="button" class="concierge-link" :disabled="busy" @click="run(turn)">
+                  恢复办理
+                </button>
+              </div>
             </div>
           </article>
         </div>
@@ -462,6 +533,8 @@ function onComposerKey(event) {
 .concierge-turn { display: grid; gap: 9px; margin: 0 0 18px; }
 .concierge-question { justify-self: end; max-width: 86%; margin: 0; padding: 8px 11px; border-radius: var(--radius-lg); background: var(--color-ai-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .concierge-answer { min-width: 0; overflow-wrap: anywhere; }
+.concierge-targets { list-style: none; margin: 0; padding: 0; }
+.concierge-targets li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.5rem 0; }
 .concierge-source { margin: 6px 0; color: var(--color-text-2); font-size: .8125rem; }
 .concierge-alert { margin: 0; padding: 7px 12px; background: var(--color-danger-soft); color: var(--color-danger-strong); font-size: .875rem; }
 .concierge-link { min-height: 28px; padding: 0 1px; border: 0; background: transparent; color: var(--color-link); text-align: start; font: inherit; cursor: pointer; }

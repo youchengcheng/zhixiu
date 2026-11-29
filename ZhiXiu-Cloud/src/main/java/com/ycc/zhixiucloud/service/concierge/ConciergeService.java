@@ -13,6 +13,7 @@ import com.ycc.zhixiucloud.request.PageRequestVO;
 import com.ycc.zhixiucloud.response.CitationItem;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Link;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Message;
+import com.ycc.zhixiucloud.response.ConciergeResponse.OperationCard;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Session;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Table;
 import com.ycc.zhixiucloud.security.LoginUser;
@@ -65,6 +66,7 @@ public class ConciergeService {
     private final AiStreamRetry streamRetry;
     private final ConciergeQueryIntent intent;
     private final ConciergeToolModel toolModel;
+    private final ConciergeOperationService operations;
 
     @Resource(name = "sseExecutor")
     private ThreadPoolTaskExecutor executor;
@@ -97,12 +99,40 @@ public class ConciergeService {
     public void chat(long sessionId, Chat request, SseEmitter emitter) {
         LoginUser actor = requireLogin();
         store.requireSession(sessionId, actor);
+        submit(actor, emitter, () -> stream(sessionId, request, emitter, actor.getRoleCode()));
+    }
+
+    public OperationCard operation(long sessionId, long operationId, int page) {
+        LoginUser actor = requireLogin();
+        store.requireSession(sessionId, actor);
+        return operations.view(sessionId, operationId, actor, page);
+    }
+
+    public void selectOperation(long sessionId, long operationId, Long targetId, SseEmitter emitter) {
+        LoginUser actor = requireLogin();
+        store.requireSession(sessionId, actor);
+        // 点选参数只传目标 ID。办理单本身决定动作、操作者和可操作对象。
+        submit(actor, emitter, () -> {
+            try {
+                sendOperation(sessionId, emitter, operations.select(sessionId, operationId, actor, targetId));
+            } catch (BizException e) {
+                sendError(emitter, e.getCode(), e.getMessage());
+            } catch (AccessDeniedException e) {
+                sendError(emitter, ResultCode.FORBIDDEN.getCode(), "当前账号无权办理这张工单");
+            } catch (RuntimeException e) {
+                log.warn("管家办理选择失败，operationId={}", operationId, e);
+                sendError(emitter, ResultCode.AI_INVOKE_FAILED.getCode(), "暂时无法返回办理结果，请重试");
+            }
+        });
+    }
+
+    private void submit(LoginUser actor, SseEmitter emitter, Runnable task) {
         try {
             executor.execute(() -> {
                 // 查询在 SSE 工作线程中执行，显式绑定当前登录人，结束时清理线程上下文。
                 UserIdHolder.set(actor);
                 try {
-                    stream(sessionId, request, emitter, actor.getRoleCode());
+                    task.run();
                 } finally {
                     UserIdHolder.clear();
                 }
@@ -130,6 +160,12 @@ public class ConciergeService {
                 if (!message.content().equals(content) || !Objects.equals(message.orderId(), request.orderId())) {
                     throw BizException.of(ResultCode.CONFLICT, "重试请求与上次的内容不同");
                 }
+                if (message.operationId() != null) {
+                    // 回执和目标优先于模型重新识别。断线后不会产生新的办理单。
+                    OperationCard card = operations.resume(sessionId, message.id(), requireLogin());
+                    sendOperation(sessionId, emitter, card);
+                    return;
+                }
                 if ("COMPLETE".equals(message.state())) {
                     // 已完成请求只重放经校验的查询条件，重新应用当前登录人的权限和实时数据。
                     Table table = existing.query() == null ? null : queries.execute(existing.query(), 1);
@@ -153,6 +189,10 @@ public class ConciergeService {
                 Link link = queries.retryLink(content, request.orderId(), previous, role);
                 if (link != null) send(emitter, "link", link);
                 throw BizException.of(ResultCode.AI_INVOKE_FAILED, "暂时无法识别这个查询，请重试");
+            }
+            if (decision.operation() != null) {
+                sendOperation(sessionId, emitter, operations.start(sessionId, messageId, requireLogin(), decision.operation()));
+                return;
             }
             Query query = decision.route() == Route.EXISTING
                     ? queries.existingQuery(content, role) : decision.query();
@@ -264,6 +304,17 @@ public class ConciergeService {
         if (link != null) send(emitter, "link", link);
         // 前端用 messageId 请求历史表格，并根据 hasTable 决定是否提供重查入口。
         send(emitter, "done", Map.of("messageId", Long.toString(messageId), "hasTable", table != null));
+        emitter.complete();
+    }
+
+    private void sendOperation(long sessionId, SseEmitter emitter, OperationCard card) {
+        // 办理回执已经事务提交。聊天消息绑定到办理卡，客户端按 ID 恢复。
+        store.finish(sessionId, card.messageId(), "", List.of(), null);
+        String text = card.receipt() == null ? "请选择要办理的对象。" : card.receipt().text();
+        send(emitter, "message", Map.of("delta", text));
+        send(emitter, "operation", card);
+        send(emitter, "done", Map.of("messageId", card.messageId().toString(), "hasTable", false,
+                "operationId", card.operationId().toString()));
         emitter.complete();
     }
 

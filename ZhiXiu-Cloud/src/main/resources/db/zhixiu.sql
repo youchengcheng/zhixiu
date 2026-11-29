@@ -479,6 +479,27 @@ CREATE TABLE IF NOT EXISTS ai_concierge_message (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ============================================================================
+--  2.19 AI 管家单项办理
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS ai_concierge_operation (
+    id BIGINT NOT NULL,
+    session_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    role_code VARCHAR(16) NOT NULL,
+    action VARCHAR(40) NOT NULL,
+    state VARCHAR(24) NOT NULL,
+    target_id BIGINT DEFAULT NULL,
+    result_json JSON DEFAULT NULL,
+    cache_pending TINYINT NOT NULL DEFAULT 0,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_concierge_operation_message (message_id),
+    KEY idx_concierge_operation_session (session_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ============================================================================
 --  三、初始化数据
 -- ============================================================================
 
@@ -512,7 +533,7 @@ INSERT INTO `sla_config` (`id`,`category_id`,`urgency`,`safety_flag`,`response_t
 VALUES (2,NULL,NULL,'涉电',15,120,'ADMIN',100);
 
 -- ============================================================================
---  建库完成：18 张表 + 角色/报修类型/SLA 初始化数据
+--  建库完成：19 张表 + 角色/报修类型/SLA 初始化数据
 --  说明：业主、师傅均为自助注册；管理员账号需另行初始化（密码为 BCrypt 密文）
 --        应用侧库名由 application.yml 的 ${DB_NAME:zhixiu} 决定，与本脚本保持一致
 -- ============================================================================

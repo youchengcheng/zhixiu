@@ -54,6 +54,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
@@ -378,13 +379,23 @@ public class WorkOrderServiceImpl implements WorkOrderService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void confirmByOwner(Long id) {
+        afterStatusChanged(confirmOwnedOrder(id));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public WorkOrder confirmForConcierge(Long id) {
+        return confirmOwnedOrder(id);
+    }
+
+    private WorkOrder confirmOwnedOrder(Long id) {
         // 校验归属并读取工单
         WorkOrder order = requireOwnedOrder(id);
         // 走状态机确认完工，写入完成时间
         workOrderStateMachine.transition(order, OrderActionEnum.CONFIRM, SecurityUtils.currentUserId(),
                 OperatorTypeEnum.OWNER, "业主确认完工");
-        // 刷新状态缓存与师傅心跳
-        afterStatusChanged(order);
+        // 返回状态机更新后的工单，外层决定缓存收尾的时机。
+        return order;
     }
 
     // ------------------------------------------------------------------ 师傅端
@@ -521,6 +532,17 @@ public class WorkOrderServiceImpl implements WorkOrderService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void arrive(Long id, ArriveOrderRequestVO requestVO) {
+        afterStatusChanged(arriveAtOrder(id, requestVO));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public WorkOrder arriveForConcierge(Long id) {
+        // 对话只记录本人声明，定位仍按原接口规则允许为空。
+        return arriveAtOrder(id, null);
+    }
+
+    private WorkOrder arriveAtOrder(Long id, ArriveOrderRequestVO requestVO) {
         // 校验当前账号为可用师傅
         MaintenanceWorker worker = maintenanceWorkerService.requireCurrentWorker();
         // 校验工单归属当前师傅
@@ -528,8 +550,7 @@ public class WorkOrderServiceImpl implements WorkOrderService {
         // 走状态机执行到场流转，备注附带上报定位
         workOrderStateMachine.transition(order, OrderActionEnum.ARRIVE, SecurityUtils.currentUserId(),
                 OperatorTypeEnum.WORKER, buildArriveRemark(requestVO));
-        // 刷新缓存与师傅心跳
-        afterStatusChanged(order);
+        return order;
     }
 
     /**

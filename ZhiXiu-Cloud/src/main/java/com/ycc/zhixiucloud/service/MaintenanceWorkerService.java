@@ -63,6 +63,9 @@ public interface MaintenanceWorkerService {
      */
     void audit(Long id, WorkerAuditRequestVO requestVO);
 
+    /** 只通过尚待审核的师傅，返回用于回执的师傅档案。 */
+    MaintenanceWorker approvePendingForConcierge(Long id);
+
     /**
      * 管理端启用/禁用师傅。
      *
@@ -108,6 +111,9 @@ public interface MaintenanceWorkerService {
      *         或师傅未审核/被禁用
      */
     void switchWorkStatus(Integer workStatus);
+
+    /** 管家在办理事务内更新本人状态，提交后同步在线心跳。 */
+    MaintenanceWorker switchStatusForConcierge(Integer workStatus);
 
     /**
      * 获取当前登录师傅档案，供需要“师傅身份”的业务复用。

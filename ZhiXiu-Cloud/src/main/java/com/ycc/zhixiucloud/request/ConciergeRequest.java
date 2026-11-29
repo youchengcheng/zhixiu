@@ -17,4 +17,7 @@ public final class ConciergeRequest {
 
     public record Chat(@NotNull UUID requestId, @NotBlank @Size(max = 1000) String content, @Positive Long orderId) {
     }
+
+    public record SelectOperation(@NotNull @Positive Long targetId) {
+    }
 }

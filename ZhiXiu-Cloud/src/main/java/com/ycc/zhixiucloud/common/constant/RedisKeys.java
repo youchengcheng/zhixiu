@@ -62,6 +62,9 @@ public final class RedisKeys {
 
     public static final String AI_CONCIERGE_LOCK = "lock:ai:concierge:session:";
 
+    /** 已给月度接单榜计分的办理 ID，TTL 与榜单一致。 */
+    public static final String AI_CONCIERGE_RANK_ONCE = "ai:concierge:rank:once:";
+
     /** 操作日志缓冲：List，LPUSH + BRPOP */
     public static final String OPERATION_LOG_BUFFER = "log:operation:buffer";
 

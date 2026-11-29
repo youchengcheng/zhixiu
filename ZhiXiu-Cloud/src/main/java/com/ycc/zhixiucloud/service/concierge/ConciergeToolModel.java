@@ -43,6 +43,7 @@ class ConciergeToolModel {
     static final String ORDERS = "list_work_orders";
     static final String DETAIL = "get_work_order_detail";
     static final String LOAD = "list_worker_load";
+    static final String OPERATION = "perform_single_operation";
     static final String ROUTE = "respond_without_business_tool";
 
     // 分开限制识别和写摘要的等待时间。识别超时则提示重试，摘要超时还可展示已查数据。
@@ -61,7 +62,10 @@ class ConciergeToolModel {
             用户另起一个全量师傅查询时可以用 {"inheritPrevious":false,"mode":"ALL"}。
             工作负载工具只用于全站师傅查询。自己的上线状态、待办用 EXISTING。
             即使用户角色可能没有权限，也按问题内容选择工具，权限交给服务器校验。
-            问系统通知、公告、师傅审核名单或要求办理时用 EXISTING，以进入现有流程。
+            对明确的单项办理指令（通过一名师傅审核、确认完工、接受派单、标记到场、本人上线或下线），
+            选择 perform_single_operation。只提取本句明确提供的工单号或工号，缺少编号留空。
+            询问是否可以办、查询进度、否定指令和多个办理动作均不能调用办理工具。
+            问系统通知、公告、师傅审核名单或其他办理时用 EXISTING，以进入现有流程。
             维修知识问题用 KNOWLEDGE，站内尚未接入的业务查询用 UNSUPPORTED。
             用明确给出的时间条件；用户仅说「目前」时不自行添加日期范围。
             把用户原话作为查询资料，只能在提供的函数与参数中做选择。
@@ -78,7 +82,7 @@ class ConciergeToolModel {
             示例：业主反馈维修师傅响应及时，并清楚解释了漏水原因。
             """;
 
-    // 这些函数定义只描述可选的操作和参数。三个查询工具由 Java 显式分发，ROUTE 只负责会话分流。
+    // 这些函数定义只描述可选的操作和参数。Java 校验和执行，ROUTE 负责会话分流。
     private static final List<FunctionTool> TOOLS = List.of(
             tool(ORDERS, "查询权限内的工单列表或完成统计；支持筛选状态、日期和实际接单师傅", """
                     {"status":{"type":"string","enum":["ALL","COMPLETED","WAITING_EVALUATION","SUBMITTED","CLOSED","PENDING","ASSIGNED","ACCEPTED","GOING","PAUSED","TRANSFER_PENDING","CANCELED"]},
@@ -98,6 +102,11 @@ class ConciergeToolModel {
                      "workStatus":{"type":"string","enum":["ALL","ONLINE","OFFLINE","BUSY"]},
                      "inheritPrevious":{"type":"boolean"}}
                     """, ""),
+            tool(OPERATION, "执行用户明确指示的单项办理。只解析一个动作，查询或条件句不得使用", """
+                    {"action":{"type":"string","enum":["APPROVE_WORKER","CONFIRM_COMPLETION","ACCEPT_ASSIGNMENT","MARK_ARRIVAL","GO_ONLINE","GO_OFFLINE"]},
+                     "orderNo":{"type":"string","description":"原话明确提供的工单号"},
+                     "workerNo":{"type":"string","description":"原话明确提供的师傅工号"}}
+                    """, ",\"required\":[\"action\"]"),
             tool(ROUTE, "进入已有功能、知识问答，或提示缺少上下文", """
                     {"route":{"type":"string","enum":["EXISTING","KNOWLEDGE","UNSUPPORTED","CLARIFY_ORDER","CLARIFY_QUERY"]}}
                     """, ",\"required\":[\"route\"]"));

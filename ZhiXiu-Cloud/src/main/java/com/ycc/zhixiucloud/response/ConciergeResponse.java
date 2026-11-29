@@ -13,10 +13,11 @@ public final class ConciergeResponse {
 
     public record Message(Long id, String requestId, String content, Long orderId, String answer,
                           List<CitationItem> citations, boolean hasTable, String state, LocalDateTime createTime,
-                          Link link) {
+                          Link link, Long operationId) {
 
         public Message withLink(Link destination) {
-            return new Message(id, requestId, content, orderId, answer, citations, hasTable, state, createTime, destination);
+            return new Message(id, requestId, content, orderId, answer, citations, hasTable, state, createTime,
+                    destination, operationId);
         }
     }
 
@@ -28,5 +29,16 @@ public final class ConciergeResponse {
     }
 
     public record Link(String label, String path) {
+    }
+
+    public record OperationCard(Long operationId, Long messageId, String action, String state, Long targetId,
+                                List<OperationTarget> candidates, int page, boolean hasMore,
+                                OperationReceipt receipt, boolean cachePending) {
+    }
+
+    public record OperationTarget(Long id, String label) {
+    }
+
+    public record OperationReceipt(String targetLabel, String text, String path) {
     }
 }
