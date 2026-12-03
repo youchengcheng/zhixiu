@@ -59,7 +59,7 @@
 | 大模型   | OpenAI 兼容协议                         | —             | DeepSeek / 通义千问 / Qwen          |
 | 向量库   | Redis Stack (RediSearch)                | 7.2+          | RAG 检索，与业务 Redis 共用实例     |
 | 权限     | Spring Security                         | 6.x           | RBAC + JWT                          |
-| Token    | jjwt                                    | 0.12.x        | JWT 生成与校验                      |
+| Token    | jwt                                    | 0.12.x        | JWT 生成与校验                      |
 | ORM      | MyBatis-Plus                            | 3.5.7+        | `mybatis-plus-spring-boot3-starter` |
 | 数据库   | MySQL                                   | 8.0           | 业务数据                            |
 | 缓存/锁  | Redis + Redisson                        | 7.x / 3.27+   | 缓存、ZSet、分布式锁                |
