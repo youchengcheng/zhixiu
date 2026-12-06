@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { Refresh, Search } from '@element-plus/icons-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import SectionCard from '@/components/SectionCard.vue'
@@ -24,6 +24,17 @@ const failed = ref(false)
 
 const detailVisible = ref(false)
 const detailItem = ref(null)
+
+/** 请求参数尽量格式化为缩进 JSON；非 JSON 文本（如被截断）原样展示 */
+const detailParams = computed(() => {
+  const raw = detailItem.value?.params
+  if (!raw) return ''
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
+  } catch {
+    return raw
+  }
+})
 
 function buildParams() {
   const params = { pageNum: page.pageNum, pageSize: page.pageSize }
@@ -259,9 +270,9 @@ function operatorText(row) {
             <StatusTag :status="detailItem.result ?? 1" :dict="LOG_RESULT" :dot="false" size="small" />
           </dd>
         </div>
-        <div v-if="detailItem.params" class="alog-detail__full">
+        <div v-if="detailParams" class="alog-detail__full">
           <dt>请求参数</dt>
-          <dd class="alog-detail__code">{{ detailItem.params }}</dd>
+          <dd class="alog-detail__code">{{ detailParams }}</dd>
         </div>
         <div v-if="detailItem.errorMsg" class="alog-detail__full">
           <dt>错误信息</dt>
@@ -349,6 +360,8 @@ function operatorText(row) {
 }
 
 .alog-detail__code {
+  max-height: 320px;
+  overflow: auto;
   padding: var(--space-3);
   border-radius: var(--radius-sm);
   background: var(--color-bg-sunken);
