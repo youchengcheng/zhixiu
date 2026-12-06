@@ -111,6 +111,15 @@ public class FeedbackServiceImpl implements FeedbackService {
      */
     @Override
     public PageResult<FeedbackResponseVO> pageMine(PageRequestVO requestVO) {
+        return pageMine(requestVO, null);
+    }
+
+    @Override
+    public PageResult<FeedbackResponseVO> pageMine(FeedbackQueryRequestVO requestVO) {
+        return pageMine(requestVO, requestVO.getStatus());
+    }
+
+    private PageResult<FeedbackResponseVO> pageMine(PageRequestVO requestVO, Integer status) {
         // 当前登录用户 ID
         Long userId = SecurityUtils.currentUserId();
         // 按分页参数与本人 ID 查询本页反馈
@@ -121,8 +130,9 @@ public class FeedbackServiceImpl implements FeedbackService {
                 Wrappers.<Feedback>lambdaQuery()
                         // 只查当前用户提交的反馈
                         .eq(Feedback::getUserId, userId)
-                        // 按提交时间倒序
-                        .orderByDesc(Feedback::getCreateTime));
+                        // 可选状态筛选仍在本人范围内，使用 ID 作为稳定分页的第二排序项。
+                        .eq(status != null, Feedback::getStatus, status)
+                        .orderByDesc(Feedback::getCreateTime, Feedback::getId));
         // 转换为出参分页
         return toPage(page);
     }

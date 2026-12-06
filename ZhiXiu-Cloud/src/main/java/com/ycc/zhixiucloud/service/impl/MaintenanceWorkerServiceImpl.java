@@ -224,15 +224,23 @@ public class MaintenanceWorkerServiceImpl implements MaintenanceWorkerService {
     @Transactional(propagation = Propagation.MANDATORY)
     public MaintenanceWorker approvePendingForConcierge(Long id) {
         MaintenanceWorker worker = requireWorker(id);
-        // 「仍待审核」随 UPDATE 一起校验，防止另一位管理员刚处理完又被管家覆盖。
+        if (!tryApprovePendingForConcierge(id)) {
+            throw BizException.of(ResultCode.CONFLICT, "该师傅的审核状态已变化");
+        }
+        return worker;
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean tryApprovePendingForConcierge(Long id) {
+        // 状态和逻辑删除条件随 UPDATE 生效。影响零行表示已有其他办理结果。
         int changed = maintenanceWorkerMapper.update(null, Wrappers.<MaintenanceWorker>lambdaUpdate()
                 .eq(MaintenanceWorker::getId, id)
                 .eq(MaintenanceWorker::getAuditStatus, AuditStatusEnum.PENDING.getCode())
                 .set(MaintenanceWorker::getAuditStatus, AuditStatusEnum.PASSED.getCode())
                 .set(MaintenanceWorker::getAuditRemark, null)
                 .set(MaintenanceWorker::getWorkStatus, WorkStatusEnum.OFFLINE.getCode()));
-        if (changed != 1) throw BizException.of(ResultCode.CONFLICT, "该师傅的审核状态已变化");
-        return worker;
+        return changed == 1;
     }
 
     /**
@@ -444,7 +452,19 @@ public class MaintenanceWorkerServiceImpl implements MaintenanceWorkerService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void refreshScore(Long workerId) {
-        // 查询该师傅的评价平均分
+        syncScoreRank(workerId, recalculateScore(workerId));
+    }
+
+    @Override
+    public void refreshScoreInDatabase(Long workerId) {
+        recalculateScore(workerId);
+    }
+
+    private BigDecimal recalculateScore(Long workerId) {
+        // 两张不同工单同时评价同一师傅时，按师傅行锁串行计算平均分。
+        maintenanceWorkerMapper.selectOne(Wrappers.<MaintenanceWorker>lambdaQuery()
+                .eq(MaintenanceWorker::getId, workerId).last("FOR UPDATE"));
+        // 评价事务使用 READ_COMMITTED，行锁等待结束后能读取上一笔已提交的评价。
         BigDecimal avgScore = evaluationMapper.selectAvgScoreByWorker(workerId);
         // 空按 0，保留 1 位小数
         BigDecimal score = avgScore == null ? BigDecimal.ZERO : avgScore.setScale(SCORE_SCALE, RoundingMode.HALF_UP);
@@ -452,6 +472,12 @@ public class MaintenanceWorkerServiceImpl implements MaintenanceWorkerService {
         maintenanceWorkerMapper.update(null, Wrappers.<MaintenanceWorker>lambdaUpdate()
                 .eq(MaintenanceWorker::getId, workerId)
                 .set(MaintenanceWorker::getAvgScore, score));
+        return score;
+    }
+
+    @Override
+    public void syncScoreRank(Long workerId, BigDecimal score) {
+        // 满意度榜写入实际平均分，同一个回执多次同步也不会重复累计。
         // 取月度满意度榜 key
         String key = RedisKeys.of(RedisKeys.WORKER_SCORE_RANK, RedisKeys.monthSuffix(LocalDate.now()));
         // 写入 ZSet 满意度榜

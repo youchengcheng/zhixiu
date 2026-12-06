@@ -7,6 +7,7 @@ import com.ycc.zhixiucloud.service.FileService;
 import io.minio.GetObjectArgs;
 import io.minio.GetObjectResponse;
 import io.minio.MinioClient;
+import io.minio.StatObjectArgs;
 import io.minio.PutObjectArgs;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -150,6 +151,28 @@ public class FileServiceImpl implements FileService {
             // 外部异常统一按文件不存在返回
             throw BizException.of(ResultCode.NOT_FOUND, "文件不存在");
         }
+    }
+
+    @Override
+    public void requireOrderImage(String url) {
+        String prefix = publicUrl + "/" + bucket + "/";
+        if (url == null || !url.startsWith(prefix)) {
+            throw BizException.of(ResultCode.PARAM_ERROR, "请使用本站上传的完工照片");
+        }
+        String name = url.substring(prefix.length());
+        if (!name.matches("order/[0-9]{4}/[0-9]{2}/[0-9a-f]{32}[.][A-Za-z0-9]+")) {
+            throw BizException.of(ResultCode.PARAM_ERROR, "完工照片地址格式不正确");
+        }
+        try {
+            // 只访问已配置的桶与固定格式的对象名。无需下载图片内容来确认上传。
+            var object = minioClient.statObject(StatObjectArgs.builder().bucket(bucket).object(name).build());
+            if (object.size() > 0 && object.contentType() != null && object.contentType().startsWith(IMAGE_PREFIX)) {
+                return;
+            }
+        } catch (Exception ex) {
+            log.warn("完工照片无法核验：object={}, type={}", name, ex.getClass().getSimpleName());
+        }
+        throw BizException.of(ResultCode.PARAM_ERROR, "完工照片尚未上传成功，请重新上传");
     }
 
     /**

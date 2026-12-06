@@ -22,5 +22,11 @@ const operationPath = (id, operationId) => SESSIONS + '/' + id + '/operations/' 
 export const fetchConciergeOperation = (id, operationId, pageNum = 1) =>
   http.get(operationPath(id, operationId), { params: { pageNum } })
 
-export const selectConciergeOperation = (id, operationId, targetId, callbacks) =>
-  openJsonEventStream(operationPath(id, operationId) + '/select', { targetId }, callbacks)
+export const selectConciergeOperation = (id, operationId, selection, callbacks) =>
+  openJsonEventStream(operationPath(id, operationId) + '/select', selection, callbacks)
+
+export const confirmConciergeOperation = (id, operationId, form, callbacks) =>
+  openJsonEventStream(operationPath(id, operationId) + '/confirm', form, callbacks)
+
+export const fetchConciergeOperationItems = (id, operationId, pageNum) =>
+  http.get(operationPath(id, operationId) + '/items', { params: { pageNum, pageSize: 8 } })

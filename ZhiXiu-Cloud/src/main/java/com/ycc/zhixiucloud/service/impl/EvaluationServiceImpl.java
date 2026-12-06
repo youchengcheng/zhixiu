@@ -20,6 +20,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -62,8 +64,18 @@ public class EvaluationServiceImpl implements EvaluationService {
      * @throws AccessDeniedException 工单不属于当前业主时抛出
      */
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public void submit(Long orderId, EvaluateRequestVO requestVO) {
+        submitEvaluation(orderId, requestVO, false);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public WorkOrder submitForConcierge(Long orderId, EvaluateRequestVO requestVO) {
+        return submitEvaluation(orderId, requestVO, true);
+    }
+
+    private WorkOrder submitEvaluation(Long orderId, EvaluateRequestVO requestVO, boolean deferRedis) {
         // 取当前登录业主 ID，用于归属校验
         Long ownerId = SecurityUtils.currentUserId();
         // 查询工单作为后续校验与装配的依据
@@ -117,15 +129,17 @@ public class EvaluationServiceImpl implements EvaluationService {
         // COMPLETED -> CLOSED，状态合法性由状态机校验
         workOrderStateMachine.transition(order, OrderActionEnum.EVALUATE, ownerId,
                 OperatorTypeEnum.OWNER, "业主评价 " + requestVO.getScore() + " 星");
-        // 状态已变更，刷新工单状态缓存
-        orderCacheService.cacheStatus(order);
-        // 有接单师傅时同步重算评分
-        if (order.getAcceptedWorkerId() != null) {
-            // 评价影响师傅平均分：重算并同步更新评分榜单
-            maintenanceWorkerService.refreshScore(order.getAcceptedWorkerId());
+        // 工单状态、评价和数据库均分跟随业务事务。管家提交后才刷新 Redis。
+        Long workerId = order.getAcceptedWorkerId();
+        if (deferRedis) {
+            if (workerId != null) maintenanceWorkerService.refreshScoreInDatabase(workerId);
+        } else {
+            orderCacheService.cacheStatus(order);
+            if (workerId != null) maintenanceWorkerService.refreshScore(workerId);
         }
         // 记录评价提交日志
         log.info("业主提交评价：orderId={}, workerId={}, score={}",
                 orderId, order.getAcceptedWorkerId(), requestVO.getScore());
+        return order;
     }
 }

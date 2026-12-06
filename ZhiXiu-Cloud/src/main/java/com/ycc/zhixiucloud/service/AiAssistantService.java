@@ -89,6 +89,9 @@ public interface AiAssistantService {
      */
     AiDraftResponseVO getDraft(Long sessionId);
 
+    /** 在指定的本人会话中复用槽位提取，并保存可按原接口确认的草稿。 */
+    AiDraftResponseVO prepareConciergeDraft(Long sessionId, String question);
+
     /**
      * 确认草稿并生成正式工单（业主报修的 AI 入口）。
      *
@@ -103,6 +106,10 @@ public interface AiAssistantService {
      *         缺少报修类型抛 3003；房产不存在或不属于本人等由工单服务抛出
      */
     OrderCreateResponseVO confirmDraft(Long sessionId, AiDraftConfirmRequestVO requestVO);
+
+    /** 保持原草稿锁，在相同事务内提交工单及管家回执。 */
+    <T> T confirmDraftForConcierge(Long sessionId, AiDraftConfirmRequestVO requestVO,
+                                  java.util.function.Function<OrderCreateResponseVO, T> saveReceipt);
 
     /**
      * 删除会话及其下全部消息（逻辑删除）。

@@ -200,6 +200,9 @@ public interface WorkOrderService {
      */
     void pause(Long id, PauseOrderRequestVO requestVO);
 
+    /** 管家动作加入外层回执事务，业务提交后再同步缓存。 */
+    WorkOrder changePauseForConcierge(Long id, String reason, boolean pause);
+
     /**
      * 师傅恢复工单：PAUSED -&gt; GOING。
      *
@@ -223,6 +226,9 @@ public interface WorkOrderService {
      * @throws org.springframework.security.access.AccessDeniedException 工单不在当前师傅名下
      */
     void transfer(Long id, TransferOrderRequestVO requestVO);
+
+    /** 管理员使用现有状态机处理驳回转单。 */
+    WorkOrder rejectTransferForConcierge(Long id, String reason);
 
     /**
      * 师傅提交完工：GOING -&gt; SUBMITTED。

@@ -9,6 +9,7 @@ import com.ycc.zhixiucloud.entity.WorkOrder;
 import com.ycc.zhixiucloud.mapper.MaintenanceWorkerMapper;
 import com.ycc.zhixiucloud.mapper.WorkOrderMapper;
 import com.ycc.zhixiucloud.service.OrderCacheService;
+import com.ycc.zhixiucloud.service.MaintenanceWorkerService;
 import com.ycc.zhixiucloud.service.WorkerPresenceService;
 import com.ycc.zhixiucloud.service.concierge.ConciergeOperationCommand.Action;
 import com.ycc.zhixiucloud.service.concierge.ConciergeOperationStore.Operation;
@@ -36,6 +37,7 @@ class ConciergeOperationEffects {
     private final WorkOrderMapper orders;
     private final MaintenanceWorkerMapper workers;
     private final OrderCacheService cache;
+    private final MaintenanceWorkerService workerService;
     private final WorkerPresenceService presence;
     private final StringRedisTemplate redis;
 
@@ -63,8 +65,15 @@ class ConciergeOperationEffects {
             cache.cacheStatus(order);
             Long workerId = order.getAcceptedWorkerId();
             if (workerId != null) {
-                var worker = workers.selectById(workerId);
-                presence.touch(workerId, worker == null ? null : worker.getCurrentLoad());
+                if (operation.action() == Action.SUBMIT_EVALUATION) {
+                    // 重试使用最新数据库评分。师傅行锁防止旧回执覆盖新评价的评分榜。
+                    var worker = workers.selectOne(Wrappers.<MaintenanceWorker>lambdaQuery()
+                            .eq(MaintenanceWorker::getId, workerId).last("FOR UPDATE"));
+                    if (worker != null) workerService.syncScoreRank(workerId, worker.getAvgScore());
+                } else {
+                    var worker = workers.selectById(workerId);
+                    presence.touch(workerId, worker == null ? null : worker.getCurrentLoad());
+                }
             }
         }
         if (operation.action() == Action.ACCEPT_ASSIGNMENT) increaseRankOnce(operation);

@@ -70,10 +70,23 @@ class ConciergeOperationTargets {
         boolean eligible = switch (action) {
             case APPROVE_WORKER -> workerRecords.exists(pendingWorkers().eq(MaintenanceWorker::getId, target));
             case GO_ONLINE, GO_OFFLINE -> workers.requireCurrentWorker().getId().equals(target);
-            case CONFIRM_COMPLETION, ACCEPT_ASSIGNMENT, MARK_ARRIVAL ->
+            case CONFIRM_COMPLETION, ACCEPT_ASSIGNMENT, MARK_ARRIVAL, SUBMIT_EVALUATION, PAUSE_ORDER, RESUME_ORDER ->
                     orders.exists(orderScope(action, actor).eq(WorkOrder::getId, target));
+            default -> false;
         };
         if (!eligible) throw unavailable();
+    }
+
+    WorkOrder requireOrder(Action action, Long id, LoginUser actor) {
+        var order = orders.selectOne(orderScope(action, actor).eq(WorkOrder::getId, id));
+        if (order == null) throw unavailable();
+        return order;
+    }
+
+    WorkOrder lockOrder(Action action, Long id, LoginUser actor) {
+        var order = orders.selectOne(orderScope(action, actor).eq(WorkOrder::getId, id).last("FOR UPDATE"));
+        if (order == null) throw unavailable();
+        return order;
     }
 
     private LambdaQueryWrapper<WorkOrder> orderScope(Action action, LoginUser actor) {
@@ -81,8 +94,22 @@ class ConciergeOperationTargets {
         return switch (action) {
             case CONFIRM_COMPLETION -> scope.eq(WorkOrder::getOwnerId, actor.getUserId())
                     .eq(WorkOrder::getStatus, OrderStatusEnum.SUBMITTED.getCode());
+            case SUBMIT_EVALUATION -> scope.eq(WorkOrder::getOwnerId, actor.getUserId())
+                    .eq(WorkOrder::getStatus, OrderStatusEnum.COMPLETED.getCode());
             case ACCEPT_ASSIGNMENT -> scope.eq(WorkOrder::getAssignedWorkerId, workers.requireCurrentWorker().getId())
                     .eq(WorkOrder::getStatus, OrderStatusEnum.ASSIGNED.getCode());
+            case PAUSE_ORDER, RESUME_ORDER -> scope.eq(WorkOrder::getAcceptedWorkerId, workers.requireCurrentWorker().getId())
+                    .eq(WorkOrder::getStatus, (action == Action.PAUSE_ORDER ? OrderStatusEnum.GOING : OrderStatusEnum.PAUSED).getCode());
+            case ASSIGN_ORDER -> scope.eq(WorkOrder::getStatus, OrderStatusEnum.PENDING.getCode());
+            case REASSIGN_ORDER -> scope.in(WorkOrder::getStatus, OrderStatusEnum.ASSIGNED.getCode(),
+                    OrderStatusEnum.ACCEPTED.getCode(), OrderStatusEnum.TRANSFER_PENDING.getCode());
+            case REJECT_TRANSFER -> scope.eq(WorkOrder::getStatus, OrderStatusEnum.TRANSFER_PENDING.getCode());
+            case CANCEL_ORDER -> scope.eq(WorkOrder::getOwnerId, actor.getUserId())
+                    .in(WorkOrder::getStatus, OrderStatusEnum.PENDING.getCode(), OrderStatusEnum.ASSIGNED.getCode(),
+                            OrderStatusEnum.ACCEPTED.getCode(), OrderStatusEnum.GOING.getCode());
+            case REQUEST_TRANSFER, SUBMIT_COMPLETION -> scope
+                    .eq(WorkOrder::getAcceptedWorkerId, workers.requireCurrentWorker().getId())
+                    .eq(WorkOrder::getStatus, OrderStatusEnum.GOING.getCode());
             case MARK_ARRIVAL -> scope.eq(WorkOrder::getAcceptedWorkerId, workers.requireCurrentWorker().getId())
                     .eq(WorkOrder::getStatus, OrderStatusEnum.ACCEPTED.getCode());
             default -> throw new IllegalArgumentException("该动作不接受工单目标");

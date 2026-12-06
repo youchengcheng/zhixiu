@@ -66,6 +66,12 @@ public interface MaintenanceWorkerService {
     /** 只通过尚待审核的师傅，返回用于回执的师傅档案。 */
     MaintenanceWorker approvePendingForConcierge(Long id);
 
+    boolean tryApprovePendingForConcierge(Long id);
+
+    void refreshScoreInDatabase(Long workerId);
+
+    void syncScoreRank(Long workerId, java.math.BigDecimal score);
+
     /**
      * 管理端启用/禁用师傅。
      *

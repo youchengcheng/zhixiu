@@ -21,6 +21,7 @@ import com.ycc.zhixiucloud.response.ConciergeResponse.Table;
 import com.ycc.zhixiucloud.response.OrderDetailResponseVO;
 import com.ycc.zhixiucloud.response.OrderListResponseVO;
 import com.ycc.zhixiucloud.service.AnnouncementService;
+import com.ycc.zhixiucloud.service.AssignService;
 import com.ycc.zhixiucloud.service.MaintenanceWorkerService;
 import com.ycc.zhixiucloud.service.NotificationInboxService;
 import com.ycc.zhixiucloud.service.WorkOrderLogService;
@@ -65,6 +66,8 @@ public class ConciergeQueries {
     private final NotificationInboxService notifications;
     private final AnnouncementService announcements;
     private final ConciergeQueryMapper reports;
+    private final ConciergeExtendedQueries extended;
+    private final AssignService assignments;
 
     Query existingQuery(String content, String role) {
         if (businessLink(content, role) != null) {
@@ -151,6 +154,7 @@ public class ConciergeQueries {
             case WORK_STATUS -> workStatus(page);
             case NOTIFICATIONS -> notificationTable(role, page, "UNREAD".equals(query.status()));
             case ANNOUNCEMENTS -> announcementTable(role, page);
+            case PROPERTIES, FEEDBACK, EVALUATIONS, STATISTICS -> extended.execute(query, role, page);
             case QUERY_CONTEXT, UNSUPPORTED -> throw BizException.of(ResultCode.PARAM_ERROR);
         };
     }
@@ -283,6 +287,17 @@ public class ConciergeQueries {
         var order = reports.orderRows(scope, 1, 0).stream().findFirst()
                 .orElseThrow(() -> BizException.of(ResultCode.NOT_FOUND, "未找到当前账号可查看的工单"));
         List<DetailField> fields = query.detailFields();
+        if (fields.contains(DetailField.RECOMMENDED_WORKERS)) {
+            requireRole("ADMIN");
+            var recommended = assignments.recommendWorkers(order.id());
+            var rows = recommended.stream()
+                    .map(worker -> row(path(role, "order/" + order.id()), worker.getRealName(),
+                            Objects.toString(worker.getCurrentLoad(), "—"), Objects.toString(worker.getMatchScore(), "—"),
+                            worker.getReason())).toList();
+            return table("推荐维修师傅", List.of("师傅", "在手工单", "匹配分", "推荐原因"),
+                    page == 1 ? rows : List.of(), rows.size(), page,
+                    "工单 " + order.orderNo() + " 当前有 " + rows.size() + " 位推荐师傅。");
+        }
         // 只问进度时复用工单时间线，组合问题则按请求字段组装一行详情。
         if (fields.equals(List.of(DetailField.PROGRESS))) {
             return orderProgress(order.id(), role, page, authorizedDetail(order.id(), role));
@@ -436,7 +451,7 @@ public class ConciergeQueries {
 
     public enum Kind {
         ORDERS, ORDER_DETAIL, TODOS, PENDING_WORKERS, WORK_STATUS, NOTIFICATIONS, ANNOUNCEMENTS,
-        ORDER_REPORT, WORKER_LOAD, ORDER_LOOKUP, QUERY_CONTEXT, UNSUPPORTED
+        ORDER_REPORT, WORKER_LOAD, ORDER_LOOKUP, PROPERTIES, FEEDBACK, EVALUATIONS, STATISTICS, QUERY_CONTEXT, UNSUPPORTED
     }
 
     public record Query(Kind kind, Long orderId, String keyword, String status, OrderFilter orderFilter,

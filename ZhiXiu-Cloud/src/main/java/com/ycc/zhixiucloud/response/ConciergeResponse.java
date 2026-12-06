@@ -1,5 +1,7 @@
 package com.ycc.zhixiucloud.response;
 
+import com.fasterxml.jackson.databind.JsonNode;
+
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -33,7 +35,14 @@ public final class ConciergeResponse {
 
     public record OperationCard(Long operationId, Long messageId, String action, String state, Long targetId,
                                 List<OperationTarget> candidates, int page, boolean hasMore,
-                                OperationReceipt receipt, boolean cachePending) {
+                                OperationReceipt receipt, boolean cachePending,
+                                JsonNode preview, LocalDateTime expiresAt, BatchProgress batchProgress) {
+    }
+
+    public record BatchProgress(long total, long passed, long skipped, long failed) {
+    }
+
+    public record BatchItem(Long targetId, String label, String state, Integer resultCode, String resultMessage) {
     }
 
     public record OperationTarget(Long id, String label) {

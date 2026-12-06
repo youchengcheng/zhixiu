@@ -39,4 +39,7 @@ public interface FileService {
      *         对象不存在或读取失败时抛出 404
      */
     byte[] download(String objectName);
+
+    /** 核对工单照片地址属于本站存储桶，且对应的对象已上传。 */
+    void requireOrderImage(String url);
 }

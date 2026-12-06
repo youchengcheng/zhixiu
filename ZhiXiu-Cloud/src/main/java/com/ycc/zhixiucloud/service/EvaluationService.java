@@ -1,5 +1,6 @@
 package com.ycc.zhixiucloud.service;
 
+import com.ycc.zhixiucloud.entity.WorkOrder;
 import com.ycc.zhixiucloud.request.EvaluateRequestVO;
 
 /**
@@ -32,4 +33,7 @@ public interface EvaluationService {
      * @throws org.springframework.security.access.AccessDeniedException 工单不属于当前业主
      */
     void submit(Long orderId, EvaluateRequestVO requestVO);
+
+    /** 与管家回执共享事务，Redis 状态与评分榜由办理回执提交后同步。 */
+    WorkOrder submitForConcierge(Long orderId, EvaluateRequestVO requestVO);
 }

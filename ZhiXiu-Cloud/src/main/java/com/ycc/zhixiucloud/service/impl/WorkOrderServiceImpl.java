@@ -564,15 +564,7 @@ public class WorkOrderServiceImpl implements WorkOrderService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void pause(Long id, PauseOrderRequestVO requestVO) {
-        // 校验当前账号为可用师傅
-        MaintenanceWorker worker = maintenanceWorkerService.requireCurrentWorker();
-        // 校验工单归属当前师傅
-        WorkOrder order = requireAcceptedOrder(id, worker.getId());
-        // 走状态机执行暂停流转，备注写入日志
-        workOrderStateMachine.transition(order, OrderActionEnum.PAUSE, SecurityUtils.currentUserId(),
-                OperatorTypeEnum.WORKER, requestVO.getRemark());
-        // 刷新缓存与师傅心跳
-        afterStatusChanged(order);
+        afterStatusChanged(changePauseForConcierge(id, requestVO.getRemark(), true));
     }
 
     /**
@@ -585,15 +577,18 @@ public class WorkOrderServiceImpl implements WorkOrderService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void resume(Long id) {
-        // 校验当前账号为可用师傅
+        afterStatusChanged(changePauseForConcierge(id, null, false));
+    }
+
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public WorkOrder changePauseForConcierge(Long id, String reason, boolean pause) {
+        // 普通页面和管家共用归属与状态校验，流转原因进入原业务日志。
         MaintenanceWorker worker = maintenanceWorkerService.requireCurrentWorker();
-        // 校验工单归属当前师傅
         WorkOrder order = requireAcceptedOrder(id, worker.getId());
-        // 走状态机恢复处理，备注固定为配件到位
-        workOrderStateMachine.transition(order, OrderActionEnum.RESUME, SecurityUtils.currentUserId(),
-                OperatorTypeEnum.WORKER, "配件到位，恢复处理");
-        // 刷新缓存与师傅心跳
-        afterStatusChanged(order);
+        workOrderStateMachine.transition(order, pause ? OrderActionEnum.PAUSE : OrderActionEnum.RESUME,
+                SecurityUtils.currentUserId(), OperatorTypeEnum.WORKER, pause ? reason : "配件到位，恢复处理");
+        return order;
     }
 
     /**
@@ -646,6 +641,16 @@ public class WorkOrderServiceImpl implements WorkOrderService {
                 OperatorTypeEnum.WORKER, "提交完工：已上传 " + countImages(requestVO.getFinishImages()) + " 张完工照片");
         // 刷新缓存与师傅心跳
         afterStatusChanged(order);
+    }
+
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public WorkOrder rejectTransferForConcierge(Long id, String reason) {
+        WorkOrder order = requireOrder(id);
+        // 转单驳回由既有状态机校验 TRANSFER_PENDING，并沿用流转日志和通知。
+        workOrderStateMachine.transition(order, OrderActionEnum.TRANSFER_REJECT, SecurityUtils.currentUserId(),
+                OperatorTypeEnum.ADMIN, reason);
+        return order;
     }
 
     // ------------------------------------------------------------------ 管理端

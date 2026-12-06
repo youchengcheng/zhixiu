@@ -416,6 +416,23 @@ public class AiAssistantServiceImpl implements AiAssistantService {
      * @throws BizException 会话不存在、不属于当前用户，或尚无草稿（AI_DRAFT_EMPTY）时抛出
      */
     @Override
+    public AiDraftResponseVO prepareConciergeDraft(Long sessionId, String question) {
+        Long userId = SecurityUtils.currentUserId();
+        return withSessionLock(sessionId, () -> {
+            AiChatSession session = requireOwnedSession(sessionId, userId);
+            AiChatMessage current = latestDraftMessage(sessionId);
+            if (isDraftValid(session, current)) return toDraftVO(current);
+            // 用户原话只记一次，模型提取在事务外执行，后续复用普通草稿确认链路。
+            if (session.getMessageCount() == 0) {
+                transactionTemplate.executeWithoutResult(tx ->
+                        saveMessage(sessionId, SENDER_USER, question, null, null, false, null, null, null));
+            }
+            AiFormDraft draft = extractDraft(sessionId, null);
+            return toDraftVO(persistDraft(sessionId, draft, "管家已生成待核对的报修草稿。"));
+        });
+    }
+
+    @Override
     public AiDraftResponseVO getDraft(Long sessionId) {
         AiChatSession session = requireOwnedSession(sessionId, SecurityUtils.currentUserId());
         return toDraftVO(requireValidDraft(session));
@@ -435,6 +452,12 @@ public class AiAssistantServiceImpl implements AiAssistantService {
      */
     @Override
     public OrderCreateResponseVO confirmDraft(Long sessionId, AiDraftConfirmRequestVO requestVO) {
+        return confirmDraftForConcierge(sessionId, requestVO, java.util.function.Function.identity());
+    }
+
+    @Override
+    public <T> T confirmDraftForConcierge(Long sessionId, AiDraftConfirmRequestVO requestVO,
+                                         java.util.function.Function<OrderCreateResponseVO, T> saveReceipt) {
         Long userId = SecurityUtils.currentUserId();
         // 锁在事务外取得，TransactionTemplate 返回时已提交，随后才释放锁。
         return withSessionLock(sessionId, () -> transactionTemplate.execute(status -> {
@@ -445,7 +468,7 @@ public class AiAssistantServiceImpl implements AiAssistantService {
                     WorkOrder existing = workOrderMapper.selectOne(Wrappers.<WorkOrder>lambdaQuery()
                             .eq(WorkOrder::getAiDraftId, submittedDraft.getId()).last("LIMIT 1"));
                     if (existing != null) {
-                        return new OrderCreateResponseVO(existing.getId(), existing.getOrderNo());
+                        return saveReceipt.apply(new OrderCreateResponseVO(existing.getId(), existing.getOrderNo()));
                     }
                 }
                 throw BizException.of(ResultCode.CONFLICT, "本次排查已转工单，请查看已提交的工单");
@@ -463,7 +486,8 @@ public class AiAssistantServiceImpl implements AiAssistantService {
             updateResolved(sessionId, RESOLVED_TRANSFER);
             log.info("AI 草稿确认转工单：sessionId={}, draftId={}, orderId={}",
                     sessionId, draftMessage.getId(), created.getOrderId());
-            return created;
+            // 仍在维修助手锁和业务事务内。管家回执失败时工单也一起回滚。
+            return saveReceipt.apply(created);
         }));
     }
 
@@ -644,12 +668,17 @@ public class AiAssistantServiceImpl implements AiAssistantService {
             sendEvent(emitter, "followup", Map.of("question", question));
         }
         String completeAnswer = question == null ? answer : answer + "\n\n" + question;
+        var message = persistDraft(session.getId(), draft, completeAnswer);
+        sendEvent(emitter, "draft", toDraftVO(message));
+        sendDone(emitter, message.getId(), session);
+    }
+
+    private AiChatMessage persistDraft(Long sessionId, AiFormDraft draft, String answer) {
         Long messageId = transactionTemplate.execute(status ->
-                saveMessage(session.getId(), SENDER_AI, completeAnswer, INTENT_FILL_FORM, null, false,
-                        JSONUtil.toJsonStr(draft), joinSlots(filled), joinSlots(missing)));
-        // 从已提交的消息读取创建时间，使 TTL 与刷新后的读取保持一致。
-        sendEvent(emitter, "draft", toDraftVO(messageMapper.selectById(messageId)));
-        sendDone(emitter, messageId, session);
+                saveMessage(sessionId, SENDER_AI, answer, INTENT_FILL_FORM, null, false,
+                        JSONUtil.toJsonStr(draft), joinSlots(filledSlots(draft)), joinSlots(missingSlots(draft))));
+        // 从写入后的消息读取创建时间，保证管家和维修助手共用有效期口径。
+        return messageMapper.selectById(messageId);
     }
 
     private void sendDone(SseEmitter emitter, Long messageId, AiChatSession session) {

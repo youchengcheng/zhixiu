@@ -9,6 +9,9 @@ import com.ycc.zhixiucloud.common.result.PageResult;
 import com.ycc.zhixiucloud.common.result.ResultCode;
 import com.ycc.zhixiucloud.common.util.SecurityUtils;
 import com.ycc.zhixiucloud.request.ConciergeRequest.Chat;
+import com.ycc.zhixiucloud.request.ConciergeRequest.ConfirmOperation;
+import com.ycc.zhixiucloud.request.ConciergeRequest.SelectOperation;
+import com.ycc.zhixiucloud.response.ConciergeResponse.BatchItem;
 import com.ycc.zhixiucloud.request.PageRequestVO;
 import com.ycc.zhixiucloud.response.CitationItem;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Link;
@@ -42,6 +45,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 @Service
 @RequiredArgsConstructor
@@ -108,19 +112,35 @@ public class ConciergeService {
         return operations.view(sessionId, operationId, actor, page);
     }
 
-    public void selectOperation(long sessionId, long operationId, Long targetId, SseEmitter emitter) {
+    public PageResult<BatchItem> operationItems(long sessionId, long operationId, PageRequestVO page) {
         LoginUser actor = requireLogin();
         store.requireSession(sessionId, actor);
-        // 点选参数只传目标 ID。办理单本身决定动作、操作者和可操作对象。
+        return operations.items(sessionId, operationId, actor, page.getPageNum(), page.getPageSize());
+    }
+
+    public void selectOperation(long sessionId, long operationId, SelectOperation request, SseEmitter emitter) {
+        streamOperation(sessionId, operationId, emitter, actor -> operations.select(sessionId, operationId, actor, request));
+    }
+
+    public void confirmOperation(long sessionId, long operationId, ConfirmOperation request, SseEmitter emitter) {
+        streamOperation(sessionId, operationId, emitter, actor -> operations.confirm(sessionId, operationId, actor,
+                request, card -> send(emitter, "operation", card)));
+    }
+
+    private void streamOperation(long sessionId, long operationId, SseEmitter emitter,
+                                 Function<LoginUser, OperationCard> action) {
+        LoginUser actor = requireLogin();
+        store.requireSession(sessionId, actor);
+        // SSE 工作线程复用登录上下文。每次点选、确认与恢复都再校验办理单归属。
         submit(actor, emitter, () -> {
             try {
-                sendOperation(sessionId, emitter, operations.select(sessionId, operationId, actor, targetId));
+                sendOperation(sessionId, emitter, action.apply(actor));
             } catch (BizException e) {
                 sendError(emitter, e.getCode(), e.getMessage());
             } catch (AccessDeniedException e) {
                 sendError(emitter, ResultCode.FORBIDDEN.getCode(), "当前账号无权办理这张工单");
             } catch (RuntimeException e) {
-                log.warn("管家办理选择失败，operationId={}", operationId, e);
+                log.warn("管家办理失败，operationId={}", operationId, e);
                 sendError(emitter, ResultCode.AI_INVOKE_FAILED.getCode(), "暂时无法返回办理结果，请重试");
             }
         });
@@ -191,7 +211,7 @@ public class ConciergeService {
                 throw BizException.of(ResultCode.AI_INVOKE_FAILED, "暂时无法识别这个查询，请重试");
             }
             if (decision.operation() != null) {
-                sendOperation(sessionId, emitter, operations.start(sessionId, messageId, requireLogin(), decision.operation()));
+                sendOperation(sessionId, emitter, operations.start(sessionId, messageId, requireLogin(), decision.operation(), content));
                 return;
             }
             Query query = decision.route() == Route.EXISTING
@@ -310,7 +330,14 @@ public class ConciergeService {
     private void sendOperation(long sessionId, SseEmitter emitter, OperationCard card) {
         // 办理回执已经事务提交。聊天消息绑定到办理卡，客户端按 ID 恢复。
         store.finish(sessionId, card.messageId(), "", List.of(), null);
-        String text = card.receipt() == null ? "请选择要办理的对象。" : card.receipt().text();
+        String text = card.receipt() != null ? card.receipt().text() : switch (card.state()) {
+            case "AWAIT_TARGET" -> "请选择要办理的对象。";
+            case "AWAIT_SCOPE" -> "请选择批量审核范围。";
+            case "AWAIT_CONFIRM" -> "请核对办理内容后确认。";
+            case "EXPIRED" -> "预览已过期，请重新生成。";
+            case "RUNNING" -> "批次仍有待处理项，可继续办理。";
+            default -> "办理记录已恢复。";
+        };
         send(emitter, "message", Map.of("delta", text));
         send(emitter, "operation", card);
         send(emitter, "done", Map.of("messageId", card.messageId().toString(), "hasTable", false,

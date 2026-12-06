@@ -127,6 +127,13 @@ public class AnnouncementServiceImpl implements AnnouncementService {
     public AnnouncementResponseVO detail(Long id) {
         // 查询公告，不存在则抛异常
         Announcement entity = requireAnnouncement(id);
+        // 普通角色通过直接 ID 查看时，也必须满足列表使用的发布状态与投放范围。
+        String role = SecurityUtils.currentRoleCode();
+        if (!RoleEnum.ADMIN.getCode().equals(role)
+                && (!Integer.valueOf(STATUS_PUBLISHED).equals(entity.getStatus())
+                    || !TARGET_ALL.equals(entity.getTargetRole()) && !role.equals(entity.getTargetRole()))) {
+            throw BizException.of(ResultCode.NOT_FOUND, "公告不存在");
+        }
         // 阅读量空值按 0 处理后再累加一
         int nextViewCount = (entity.getViewCount() == null ? 0 : entity.getViewCount()) + 1;
         // 构造仅用于更新阅读量的实体

@@ -3,9 +3,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'v
 import { useRouter } from 'vue-router'
 import { ArrowUp, ChatDotRound, Clock, Close, Plus } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
+import ConciergeOperationCard from './ConciergeOperationCard.vue'
 import {
   createConciergeSession, fetchConciergeOperation, fetchConciergeTable, listConciergeHistory,
-  listConciergeSessions, selectConciergeOperation, streamConciergeChat
+  listConciergeSessions, selectConciergeOperation, confirmConciergeOperation, streamConciergeChat
 } from '@/api/concierge'
 
 const props = defineProps({
@@ -188,9 +189,9 @@ function requestId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
-function run(turn, targetId = null) {
+function run(turn, operationRequest = null) {
   if (activeRun || disposed) return
-  const selecting = targetId !== null
+  const selecting = operationRequest !== null
   const previousAnswer = turn.answer
   busy.value = true
   activeRun = turn
@@ -247,8 +248,9 @@ function run(turn, targetId = null) {
     onError: finish
   }
   // 点选请求带现有办理 ID。重新发送原聊天则沿用 requestId，两条路径都由后端防止重复写入。
+  const submitOperation = operationRequest?.confirm ? confirmConciergeOperation : selectConciergeOperation
   abort = selecting
-    ? selectConciergeOperation(selected.value, turn.operationId, targetId, callbacks)
+    ? submitOperation(selected.value, turn.operationId, operationRequest.form, callbacks)
     : streamConciergeChat(selected.value, { requestId: turn.requestId, content: turn.content, orderId: turn.orderId }, callbacks)
 }
 
@@ -434,7 +436,10 @@ function onComposerKey(event) {
                     <li v-for="target in turn.operation.candidates" :key="target.id">
                       <span>{{ target.label }}</span>
                       <button type="button" class="concierge-link" :disabled="busy || turn.operationLoading"
-                        @click="run(turn, target.id)">选定并办理</button>
+                        @click="run(turn, { form: { targetId: target.id } })">
+                        {{ ['APPROVE_WORKER', 'CONFIRM_COMPLETION', 'ACCEPT_ASSIGNMENT', 'MARK_ARRIVAL'].includes(turn.operation.action)
+                          ? '选定并办理' : '选定并预览' }}
+                      </button>
                     </li>
                   </ul>
                   <p v-else class="concierge-muted">当前没有可办理的候选。</p>
@@ -449,13 +454,17 @@ function onComposerKey(event) {
                       @click="loadOperation(turn, turn.operation.page)">刷新候选</button>
                   </div>
                 </template>
-                <template v-else-if="turn.operation.receipt">
+                <ConciergeOperationCard v-else-if="(turn.operation.preview && turn.operation.state !== 'READY') || turn.operation.batchProgress
+                  || turn.operation.state === 'EXPIRED'" :operation="turn.operation" :session-id="selected"
+                  :busy="busy" @submit="request => run(turn, request)" @regenerate="send(turn.content)" />
+                <template v-if="turn.operation.receipt">
                   <button type="button" class="concierge-link"
                     @click="navigate(turn.operation.receipt.path)">打开业务页面</button>
                   <button v-if="turn.operation.cachePending" type="button" class="concierge-link"
                     :disabled="busy" @click="run(turn)">重试状态同步</button>
                 </template>
-                <button v-else type="button" class="concierge-link" :disabled="busy" @click="run(turn)">
+                <button v-else-if="turn.operation.state === 'READY'" type="button"
+                  class="concierge-link" :disabled="busy" @click="run(turn)">
                   恢复办理
                 </button>
               </div>

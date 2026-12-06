@@ -39,7 +39,7 @@ final class ConciergeQueryIntent {
         }
 
         // 模型只需知道当前是否有明确对象。具体页面 ID 和旧查询条件留在后端继承。
-        String context = "角色：" + role;
+        String context = "角色：" + role + "；上海当前日期：" + LocalDate.now(BUSINESS_ZONE);
         if (pageId != null) context += "；页面有明确工单";
         if (previous != null) {
             context += "；上一条查询类型：" + previous.kind();
@@ -59,11 +59,32 @@ final class ConciergeQueryIntent {
             case ConciergeToolModel.LOAD -> load(model.arguments(call, LoadArgs.class), previous);
             case ConciergeToolModel.OPERATION -> new Decision(null, null, ConciergeOperationCommand.verify(
                     model.arguments(call, ConciergeOperationCommand.Arguments.class), content, pageId));
+            case ConciergeToolModel.EVALUATION -> new Decision(null, null, ConciergeOperationCommand.evaluation(
+                    model.arguments(call, ConciergeOperationCommand.PreviewArguments.class), content, pageId));
+            case ConciergeToolModel.BATCH_APPROVAL -> new Decision(null, null, new ConciergeOperationCommand(
+                    ConciergeOperationCommand.Action.BATCH_APPROVE_WORKERS, null, null));
+            case ConciergeToolModel.DOMAINS -> domain(model.arguments(call, DomainArgs.class));
+            case ConciergeToolModel.EXTENDED -> new Decision(null, null, ConciergeOperationCommand.extended(
+                    model.arguments(call, ConciergeOperationCommand.ExtensionArguments.class), content, pageId));
             case ConciergeToolModel.ROUTE -> new Decision(null,
                     Objects.requireNonNullElse(model.arguments(call, RouteArgs.class).route(), Route.UNSUPPORTED));
             default -> throw new ModelFailure();
         };
     }
+
+    private static Decision domain(DomainArgs args) {
+        if (args.kind() == null || !List.of(Kind.PROPERTIES, Kind.FEEDBACK, Kind.EVALUATIONS, Kind.STATISTICS)
+                .contains(args.kind())) throw new ModelFailure();
+        if (args.keyword() != null && (args.kind() != Kind.PROPERTIES || args.keyword().length() > 100)
+                || args.feedbackStatus() != null && (args.kind() != Kind.FEEDBACK || args.feedbackStatus() < 0 || args.feedbackStatus() > 3)
+                || args.score() != null && (args.kind() != Kind.EVALUATIONS || args.score() < 1 || args.score() > 5)) {
+            return new Decision(null, Route.CLARIFY_QUERY);
+        }
+        Integer status = args.kind() == Kind.FEEDBACK ? args.feedbackStatus() : args.score();
+        return new Decision(new Query(args.kind(), null, args.keyword(), status == null ? null : status.toString()), null);
+    }
+
+    private record DomainArgs(Kind kind, String keyword, Integer feedbackStatus, Integer score) {}
 
     private static Decision orderList(OrderArgs args, Query previous) {
         OrderFilter old = null;
@@ -186,7 +207,7 @@ final class ConciergeQueryIntent {
 
     enum Route { EXISTING, KNOWLEDGE, UNSUPPORTED, CLARIFY_ORDER, CLARIFY_QUERY }
 
-    enum DetailField { ACTUAL_WORKER, EVALUATION, PROGRESS }
+    enum DetailField { ACTUAL_WORKER, EVALUATION, PROGRESS, RECOMMENDED_WORKERS }
 
     enum PeriodChoice { ALL, TODAY, YESTERDAY, THIS_WEEK, LAST_WEEK, THIS_MONTH, LAST_MONTH, LAST_7_DAYS, CUSTOM }
 

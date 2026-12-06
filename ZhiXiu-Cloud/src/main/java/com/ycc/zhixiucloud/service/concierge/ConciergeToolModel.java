@@ -44,6 +44,10 @@ class ConciergeToolModel {
     static final String DETAIL = "get_work_order_detail";
     static final String LOAD = "list_worker_load";
     static final String OPERATION = "perform_single_operation";
+    static final String EVALUATION = "prepare_evaluation";
+    static final String DOMAINS = "query_business_domain";
+    static final String EXTENDED = "prepare_extended_operation";
+    static final String BATCH_APPROVAL = "prepare_batch_worker_approval";
     static final String ROUTE = "respond_without_business_tool";
 
     // 分开限制识别和写摘要的等待时间。识别超时则提示重试，摘要超时还可展示已查数据。
@@ -64,7 +68,19 @@ class ConciergeToolModel {
             即使用户角色可能没有权限，也按问题内容选择工具，权限交给服务器校验。
             对明确的单项办理指令（通过一名师傅审核、确认完工、接受派单、标记到场、本人上线或下线），
             选择 perform_single_operation。只提取本句明确提供的工单号或工号，缺少编号留空。
+            要求起草或给工单评价用 prepare_evaluation。只依据原话拟评语，未表达星级或明显好评时保留空评分。
+            管理员明确要求批量通过全部待审或已显示待审师傅，用 prepare_batch_worker_approval。
+            指定其他筛选条件的批量指令用 CLARIFY_QUERY，查询待审核名单用 EXISTING。
+            要求拟稿并发布、编辑后发布已有草稿、下架公告，或发起报修、标记本人单条通知已读、暂停/恢复工单，选 prepare_extended_operation。
+            reference 是原话给出的公告或通知数字 ID，标题仅做候选定位。公告起止时间用上海本地 ISO 日期时间，
+            仅填写能从原话确定的时间，明天按给出的当前日期换算；影响范围和受众有缺失时留空。
+            报修只响应明确建单或报修请求；维修咨询和故障排查按原路径。只准备预览，不提交业务。
+            查询指定工单的推荐师傅用详情字段 RECOMMENDED_WORKERS。按时间汇总维修历史用 list_work_orders。
+            确认派单、改派或通过转单、驳回转单、取消本人工单、申请转单和提交完工也走 prepare_extended_operation；
+            包含“确认完工”且是业主确认维修结果，继续用 perform_single_operation。完工照片只由师傅在表单上传。
             询问是否可以办、查询进度、否定指令和多个办理动作均不能调用办理工具。
+            查本人房产、问题反馈、评价列表或管理/师傅统计概览用 query_business_domain。
+            单张工单评价依旧用工单详情。反馈状态和评价星级按原话填写，缺少就留空。
             问系统通知、公告、师傅审核名单或其他办理时用 EXISTING，以进入现有流程。
             维修知识问题用 KNOWLEDGE，站内尚未接入的业务查询用 UNSUPPORTED。
             用明确给出的时间条件；用户仅说「目前」时不自行添加日期范围。
@@ -95,7 +111,7 @@ class ConciergeToolModel {
             tool(DETAIL, "查询某张权限内工单的实际维修师傅、评价或进度", """
                     {"orderNo":{"type":"string","description":"从原话提取的完整工单号"},
                      "useContext":{"type":"boolean","description":"使用当前工单详情页、或上一条明确的单张工单"},
-                     "fields":{"type":"array","items":{"type":"string","enum":["ACTUAL_WORKER","EVALUATION","PROGRESS"]}}}
+                     "fields":{"type":"array","items":{"type":"string","enum":["ACTUAL_WORKER","EVALUATION","PROGRESS","RECOMMENDED_WORKERS"]}}}
                     """, ""),
             tool(LOAD, "查询已审核师傅的负载。NO_WORK 要求在手工单和待接派单都为零", """
                     {"mode":{"type":"string","enum":["ALL","ZERO_LOAD","NO_WORK"]},
@@ -106,6 +122,26 @@ class ConciergeToolModel {
                     {"action":{"type":"string","enum":["APPROVE_WORKER","CONFIRM_COMPLETION","ACCEPT_ASSIGNMENT","MARK_ARRIVAL","GO_ONLINE","GO_OFFLINE"]},
                      "orderNo":{"type":"string","description":"原话明确提供的工单号"},
                      "workerNo":{"type":"string","description":"原话明确提供的师傅工号"}}
+                    """, ",\"required\":[\"action\"]"),
+            tool(EVALUATION, "起草可编辑的评价。只从原话提取工单号和评价内容", """
+                    {"orderNo":{"type":"string"},"score":{"type":"integer","minimum":1,"maximum":5},
+                     "content":{"type":"string","maxLength":500}}
+                    """, ""),
+            tool(BATCH_APPROVAL, "预览待审师傅批量通过，用户之后选择范围并确认", "{}", ""),
+            tool(DOMAINS, "查询有权限查看的房产、反馈、评价列表或统计概览", """
+                    {"kind":{"type":"string","enum":["PROPERTIES","FEEDBACK","EVALUATIONS","STATISTICS"]},
+                     "keyword":{"type":"string","description":"仅房产地址原话关键字"},
+                     "feedbackStatus":{"type":"integer","minimum":0,"maximum":3},
+                     "score":{"type":"integer","minimum":1,"maximum":5}}
+                    """, ",\"required\":[\"kind\"]"),
+            tool(EXTENDED, "根据用户原话准备公告、报修、通知、暂停或恢复办理", """
+                    {"action":{"type":"string","enum":["PUBLISH_ANNOUNCEMENT","WITHDRAW_ANNOUNCEMENT","CREATE_REPAIR",
+                       "READ_NOTIFICATION","PAUSE_ORDER","RESUME_ORDER","ASSIGN_ORDER","REASSIGN_ORDER","REJECT_TRANSFER",
+                       "CANCEL_ORDER","REQUEST_TRANSFER","SUBMIT_COMPLETION"]},
+                     "orderNo":{"type":"string"},"reference":{"type":"string"},"title":{"type":"string"},
+                     "body":{"type":"string"},"targetRole":{"type":"string","enum":["ALL","OWNER","WORKER"]},
+                     "startAt":{"type":"string"},"endAt":{"type":"string"},"affectedArea":{"type":"string"},
+                     "reason":{"type":"string"}}
                     """, ",\"required\":[\"action\"]"),
             tool(ROUTE, "进入已有功能、知识问答，或提示缺少上下文", """
                     {"route":{"type":"string","enum":["EXISTING","KNOWLEDGE","UNSUPPORTED","CLARIFY_ORDER","CLARIFY_QUERY"]}}
@@ -121,7 +157,7 @@ class ConciergeToolModel {
     /** 获取模型选择。仅接受单个函数调用，后续还会校验工具名和对应的参数类型。 */
     ToolCall choose(String question, String context) {
         // tools 把工具名称、用途和参数类型送给模型。关闭并行调用，让一轮只处理一个工具请求。
-        OpenAiChatOptions options = options(280)
+        OpenAiChatOptions options = options(500)
                 .tools(TOOLS)
                 .parallelToolCalls(false)
                 .temperature(0.0)

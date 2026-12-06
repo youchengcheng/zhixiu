@@ -39,6 +39,8 @@ public interface FeedbackService {
      */
     PageResult<FeedbackResponseVO> pageMine(PageRequestVO requestVO);
 
+    PageResult<FeedbackResponseVO> pageMine(FeedbackQueryRequestVO requestVO);
+
     /**
      * 管理端反馈列表。
      *

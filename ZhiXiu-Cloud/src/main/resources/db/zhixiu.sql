@@ -31,6 +31,7 @@ DROP TABLE IF EXISTS `ai_chat_message`;
 DROP TABLE IF EXISTS `ai_chat_session`;
 DROP TABLE IF EXISTS `repair_knowledge`;
 DROP TABLE IF EXISTS `work_order_log`;
+DROP TABLE IF EXISTS ai_concierge_operation_item;
 DROP TABLE IF EXISTS `evaluation`;
 DROP TABLE IF EXISTS `work_order`;
 DROP TABLE IF EXISTS `maintenance_worker`;
@@ -490,13 +491,29 @@ CREATE TABLE IF NOT EXISTS ai_concierge_operation (
     action VARCHAR(40) NOT NULL,
     state VARCHAR(24) NOT NULL,
     target_id BIGINT DEFAULT NULL,
+    preview_json JSON DEFAULT NULL,
     result_json JSON DEFAULT NULL,
+    expires_at DATETIME DEFAULT NULL,
     cache_pending TINYINT NOT NULL DEFAULT 0,
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
     UNIQUE KEY uk_concierge_operation_message (message_id),
     KEY idx_concierge_operation_session (session_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 每项记录本批冻结的人员、顺序及确认后实际处理结果。
+CREATE TABLE IF NOT EXISTS ai_concierge_operation_item (
+    operation_id BIGINT NOT NULL,
+    target_id BIGINT NOT NULL,
+    sort_order INT NOT NULL,
+    target_label VARCHAR(160) NOT NULL,
+    state VARCHAR(16) NOT NULL,
+    result_code INT DEFAULT NULL,
+    result_message VARCHAR(255) DEFAULT NULL,
+    PRIMARY KEY (operation_id, target_id),
+    KEY idx_concierge_item_page (operation_id, sort_order),
+    KEY idx_concierge_item_pending (operation_id, state, sort_order)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ============================================================================

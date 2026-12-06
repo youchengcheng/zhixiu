@@ -3,10 +3,12 @@ package com.ycc.zhixiucloud.controller;
 import com.ycc.zhixiucloud.common.result.PageResult;
 import com.ycc.zhixiucloud.common.result.Result;
 import com.ycc.zhixiucloud.request.ConciergeRequest.Chat;
+import com.ycc.zhixiucloud.request.ConciergeRequest.ConfirmOperation;
 import com.ycc.zhixiucloud.request.ConciergeRequest.CreateSession;
 import com.ycc.zhixiucloud.request.ConciergeRequest.SelectOperation;
 import com.ycc.zhixiucloud.request.PageRequestVO;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Message;
+import com.ycc.zhixiucloud.response.ConciergeResponse.BatchItem;
 import com.ycc.zhixiucloud.response.ConciergeResponse.OperationCard;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Session;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Table;
@@ -76,7 +78,22 @@ public class ConciergeController {
     public SseEmitter selectOperation(@PathVariable @Positive Long id, @PathVariable @Positive Long operationId,
                                       @Valid @RequestBody SelectOperation request) {
         SseEmitter emitter = new SseEmitter(120_000L);
-        service.selectOperation(id, operationId, request.targetId(), emitter);
+        service.selectOperation(id, operationId, request, emitter);
+        return emitter;
+    }
+
+    @GetMapping("/sessions/{id}/operations/{operationId}/items")
+    public Result<PageResult<BatchItem>> operationItems(@PathVariable @Positive Long id,
+                                                        @PathVariable @Positive Long operationId,
+                                                        @Valid PageRequestVO page) {
+        return Result.ok(service.operationItems(id, operationId, page));
+    }
+
+    @PostMapping(value = "/sessions/{id}/operations/{operationId}/confirm", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter confirmOperation(@PathVariable @Positive Long id, @PathVariable @Positive Long operationId,
+                                       @Valid @RequestBody ConfirmOperation request) {
+        SseEmitter emitter = new SseEmitter(120_000L);
+        service.confirmOperation(id, operationId, request, emitter);
         return emitter;
     }
 }
