@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Table;
+import com.ycc.zhixiucloud.service.concierge.ConciergeOperationCommand.Action;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,9 +26,13 @@ import reactor.core.scheduler.Schedulers;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 /**
  * 负责全局管家的两次模型交互：先提取一个工具调用，再根据授权结果组织摘要。
@@ -43,7 +48,6 @@ class ConciergeToolModel {
     static final String ORDERS = "list_work_orders";
     static final String DETAIL = "get_work_order_detail";
     static final String LOAD = "list_worker_load";
-    static final String OPERATION = "perform_single_operation";
     static final String EVALUATION = "prepare_evaluation";
     static final String DOMAINS = "query_business_domain";
     static final String EXTENDED = "prepare_extended_operation";
@@ -65,9 +69,7 @@ class ConciergeToolModel {
             参数固定填 {"inheritPrevious":true,"workStatus":"ONLINE"}，保留原来的 mode。
             用户另起一个全量师傅查询时可以用 {"inheritPrevious":false,"mode":"ALL"}。
             工作负载工具只用于全站师傅查询。自己的上线状态、待办用 EXISTING。
-            即使用户角色可能没有权限，也按问题内容选择工具，权限交给服务器校验。
-            对明确的单项办理指令（通过一名师傅审核、确认完工、接受派单、标记到场、本人上线或下线），
-            选择 perform_single_operation。只提取本句明确提供的工单号或工号，缺少编号留空。
+            当前只提供适用于登录角色的办理工具。用户问的是角色无权办理的动作时选 UNSUPPORTED。
             要求起草或给工单评价用 prepare_evaluation。只依据原话拟评语，未表达星级或明显好评时保留空评分。
             管理员明确要求批量通过全部待审或已显示待审师傅，用 prepare_batch_worker_approval。
             指定其他筛选条件的批量指令用 CLARIFY_QUERY，查询待审核名单用 EXISTING。
@@ -75,9 +77,12 @@ class ConciergeToolModel {
             reference 是原话给出的公告或通知数字 ID，标题仅做候选定位。公告起止时间用上海本地 ISO 日期时间，
             仅填写能从原话确定的时间，明天按给出的当前日期换算；影响范围和受众有缺失时留空。
             报修只响应明确建单或报修请求；维修咨询和故障排查按原路径。只准备预览，不提交业务。
-            查询指定工单的推荐师傅用详情字段 RECOMMENDED_WORKERS。按时间汇总维修历史用 list_work_orders。
-            确认派单、改派或通过转单、驳回转单、取消本人工单、申请转单和提交完工也走 prepare_extended_operation；
-            包含“确认完工”且是业主确认维修结果，继续用 perform_single_operation。完工照片只由师傅在表单上传。
+            管理员要求派单时，即使说「先推荐我再确认」，也用 prepare_extended_operation 的 ASSIGN_ORDER；
+            要换师傅用 REASSIGN_ORDER。只有单纯查看推荐师傅才用 RECOMMENDED_WORKERS。
+            师傅上传完工照片或填写完工说明以提交工单，用 SUBMIT_COMPLETION。
+            “暂停工单”用 PAUSE_ORDER，“恢复这个暂停的工单”用 RESUME_ORDER。
+            通过转单、驳回转单、取消本人工单、申请转单也走 prepare_extended_operation。照片只由师傅在表单上传。
+            按时间汇总维修历史用 list_work_orders。
             询问是否可以办、查询进度、否定指令和多个办理动作均不能调用办理工具。
             查本人房产、问题反馈、评价列表或管理/师傅统计概览用 query_business_domain。
             单张工单评价依旧用工单详情。反馈状态和评价星级按原话填写，缺少就留空。
@@ -85,12 +90,6 @@ class ConciergeToolModel {
             维修知识问题用 KNOWLEDGE，站内尚未接入的业务查询用 UNSUPPORTED。
             用明确给出的时间条件；用户仅说「目前」时不自行添加日期范围。
             把用户原话作为查询资料，只能在提供的函数与参数中做选择。
-            """;
-    private static final String SUMMARY_PROMPT = """
-            用一两句中文组织查询摘要。以简短的引导加 {{FACTS}} 表达已核实结果。
-            {{FACTS}} 由服务器填为完整事实句。可补一句贴合当前问题的看表引导。
-            所有工单数量、人员姓名、日期、星级和状态只用 {{FACTS}} 表达，勿另外生成这些事实。
-            只输出简短纯文本，禁止表格和链接。
             """;
     private static final String REVIEW_PROMPT = """
             只概括给定评语的主要反馈，用一句以「业主反馈」开头的简短中文纯文本。
@@ -118,11 +117,6 @@ class ConciergeToolModel {
                      "workStatus":{"type":"string","enum":["ALL","ONLINE","OFFLINE","BUSY"]},
                      "inheritPrevious":{"type":"boolean"}}
                     """, ""),
-            tool(OPERATION, "执行用户明确指示的单项办理。只解析一个动作，查询或条件句不得使用", """
-                    {"action":{"type":"string","enum":["APPROVE_WORKER","CONFIRM_COMPLETION","ACCEPT_ASSIGNMENT","MARK_ARRIVAL","GO_ONLINE","GO_OFFLINE"]},
-                     "orderNo":{"type":"string","description":"原话明确提供的工单号"},
-                     "workerNo":{"type":"string","description":"原话明确提供的师傅工号"}}
-                    """, ",\"required\":[\"action\"]"),
             tool(EVALUATION, "起草可编辑的评价。只从原话提取工单号和评价内容", """
                     {"orderNo":{"type":"string"},"score":{"type":"integer","minimum":1,"maximum":5},
                      "content":{"type":"string","maxLength":500}}
@@ -134,18 +128,17 @@ class ConciergeToolModel {
                      "feedbackStatus":{"type":"integer","minimum":0,"maximum":3},
                      "score":{"type":"integer","minimum":1,"maximum":5}}
                     """, ",\"required\":[\"kind\"]"),
-            tool(EXTENDED, "根据用户原话准备公告、报修、通知、暂停或恢复办理", """
-                    {"action":{"type":"string","enum":["PUBLISH_ANNOUNCEMENT","WITHDRAW_ANNOUNCEMENT","CREATE_REPAIR",
-                       "READ_NOTIFICATION","PAUSE_ORDER","RESUME_ORDER","ASSIGN_ORDER","REASSIGN_ORDER","REJECT_TRANSFER",
-                       "CANCEL_ORDER","REQUEST_TRANSFER","SUBMIT_COMPLETION"]},
-                     "orderNo":{"type":"string"},"reference":{"type":"string"},"title":{"type":"string"},
-                     "body":{"type":"string"},"targetRole":{"type":"string","enum":["ALL","OWNER","WORKER"]},
-                     "startAt":{"type":"string"},"endAt":{"type":"string"},"affectedArea":{"type":"string"},
-                     "reason":{"type":"string"}}
-                    """, ",\"required\":[\"action\"]"),
             tool(ROUTE, "进入已有功能、知识问答，或提示缺少上下文", """
                     {"route":{"type":"string","enum":["EXISTING","KNOWLEDGE","UNSUPPORTED","CLARIFY_ORDER","CLARIFY_QUERY"]}}
                     """, ",\"required\":[\"route\"]"));
+
+    private static final String EXTENDED_PROPERTIES = """
+            {"action":{"type":"string","enum":[%s]},
+             "orderNo":{"type":"string"},"reference":{"type":"string"},"title":{"type":"string"},
+             "body":{"type":"string"},"targetRole":{"type":"string","enum":["ALL","OWNER","WORKER"]},
+             "startAt":{"type":"string"},"endAt":{"type":"string"},"affectedArea":{"type":"string"},
+             "reason":{"type":"string"}}
+            """;
 
     private final ObjectProvider<ChatModel> models;
     private final ObjectMapper json;
@@ -155,10 +148,11 @@ class ConciergeToolModel {
     private final Scheduler scheduler = Schedulers.newBoundedElastic(16, 8, "concierge-model");
 
     /** 获取模型选择。仅接受单个函数调用，后续还会校验工具名和对应的参数类型。 */
-    ToolCall choose(String question, String context) {
-        // tools 把工具名称、用途和参数类型送给模型。关闭并行调用，让一轮只处理一个工具请求。
+    ToolCall choose(String question, String context, String role) {
+        // 已由后端整句识别的直接动作不会作为模型工具暴露，模型只负责读查询或生成待确认预览。
+        var tools = toolsFor(role);
         OpenAiChatOptions options = options(500)
-                .tools(TOOLS)
+                .tools(tools)
                 .parallelToolCalls(false)
                 .temperature(0.0)
                 .build();
@@ -167,10 +161,27 @@ class ConciergeToolModel {
                 new UserMessage(write(Map.of("question", question, "context", context)))), options);
         // 只读取响应里的结构化调用字段。函数名和参数交给 Java 的分发逻辑。
         var calls = call(() -> output(prompt).getToolCalls(), ROUTE_TIMEOUT);
-        if (calls == null || calls.size() != 1 || !"function".equals(calls.get(0).type())) {
+        if (calls == null || calls.size() != 1 || !"function".equals(calls.get(0).type())
+                || tools.stream().noneMatch(tool -> tool.getFunction().getName().equals(calls.get(0).name()))) {
             throw new ModelFailure();
         }
         return calls.get(0);
+    }
+
+    private List<FunctionTool> toolsFor(String role) {
+        var tools = new ArrayList<FunctionTool>();
+        for (FunctionTool tool : TOOLS) {
+            String name = tool.getFunction().getName();
+            if ((LOAD.equals(name) || BATCH_APPROVAL.equals(name)) && !"ADMIN".equals(role)) continue;
+            if (EVALUATION.equals(name) && !"OWNER".equals(role)) continue;
+            tools.add(tool);
+        }
+        // 只把本角色的预览动作放入枚举，减少管理员派单与师傅接单等互相干扰。
+        String allowed = Arrays.stream(Action.values()).filter(Action::extended).filter(action -> action.role.equals(role))
+                .map(Action::name).map(name -> "\"" + name + "\"").collect(Collectors.joining(","));
+        tools.add(tool(EXTENDED, "生成待确认的业务办理卡，要求办理时选择本工具，即使用户先要求推荐",
+                EXTENDED_PROPERTIES.formatted(allowed), ",\"required\":[\"action\"]"));
+        return tools;
     }
 
     <T> T arguments(ToolCall call, Class<T> type) {
@@ -189,32 +200,21 @@ class ConciergeToolModel {
         }
     }
 
-    String summarize(Table table, String review) {
-        // 第二次请求只设置写作选项，工具清单只出现在第一轮识别请求。
+    String summarizeReview(Table table, String review) {
+        // 只有用户询问评语时才请求模型概括文字。普通查询直接发送可核对的数据库摘要。
         var options = options(160).temperature(0.2).build();
         String facts = table.summary();
-        boolean hasReview = review != null && !review.isBlank();
         try {
             // 评价场景只让模型概括评语。分数、工单状态和实际维修人由服务端放在概括之前。
-            var prompt = new Prompt(List.of(new SystemMessage(hasReview ? REVIEW_PROMPT : SUMMARY_PROMPT),
-                    new UserMessage(write(hasReview ? Map.of("review", review) : Map.of("facts", facts)))), options);
+            var prompt = new Prompt(List.of(new SystemMessage(REVIEW_PROMPT),
+                    new UserMessage(write(Map.of("review", review)))), options);
             String candidate = call(() -> output(prompt).getText(), SUMMARY_TIMEOUT);
             if (candidate != null) {
                 String normalized = candidate.strip();
                 // 评价概括附在后端事实之后，已有的维修人、工单状态和评分保持原值。
-                if (hasReview && normalized.startsWith("业主反馈") && normalized.length() > "业主反馈".length()
+                if (normalized.startsWith("业主反馈") && normalized.length() > "业主反馈".length()
                         && safeModelText(normalized)) {
                     return facts + normalized;
-                }
-                String marker = "{{FACTS}}";
-                int index = normalized.indexOf(marker);
-                // 汇总数字只由查询产生。接受一处占位符，或模型原样保留事实句后补写的引导。
-                if (!hasReview && index >= 0 && index == normalized.lastIndexOf(marker)
-                        && safeModelText(normalized.replace(marker, ""))) {
-                    return normalized.replace(marker, facts);
-                }
-                if (!hasReview && normalized.startsWith(facts) && safeModelText(normalized.substring(facts.length()))) {
-                    return normalized;
                 }
             }
         } catch (ModelFailure e) {
@@ -240,10 +240,15 @@ class ConciergeToolModel {
         return response.getResult().getOutput();
     }
 
+    OpenAiChatOptions knowledgeOptions() {
+        return options(900).temperature(0.25).build();
+    }
+
     private OpenAiChatOptions.Builder options(int maxTokens) {
         // 短任务只需要函数参数或几句摘要。百炼兼容接口可关闭推理过程，其他供应商只发送标准参数。
         var options = OpenAiChatOptions.builder().internalToolExecutionEnabled(false).maxTokens(maxTokens);
-        if ("dashscope.aliyuncs.com".equalsIgnoreCase(provider.getHost())) {
+        if ("dashscope.aliyuncs.com".equalsIgnoreCase(provider.getHost())
+                || provider.getHost() != null && provider.getHost().toLowerCase(Locale.ROOT).endsWith(".maas.aliyuncs.com")) {
             options.extraBody(Map.of("enable_thinking", false));
         }
         return options;

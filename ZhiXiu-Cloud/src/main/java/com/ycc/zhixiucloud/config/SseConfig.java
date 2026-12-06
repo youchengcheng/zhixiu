@@ -23,8 +23,8 @@ public class SseConfig {
     public ThreadPoolTaskExecutor sseExecutor() {
         // 创建流式响应专用线程池
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        // 核心线程数：常规并发流式会话
-        executor.setCorePoolSize(4);
+        // 容量队列优先于扩容。让常规的十路验收请求可同时开始，避免排在四条长回复后。
+        executor.setCorePoolSize(10);
         // 最大线程数：高并发时扩容上限
         executor.setMaxPoolSize(16);
         // 队列容量：排队等待的流式请求

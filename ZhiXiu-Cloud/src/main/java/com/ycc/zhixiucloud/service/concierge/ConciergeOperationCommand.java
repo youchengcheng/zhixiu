@@ -18,9 +18,11 @@ record ConciergeOperationCommand(Action action, String code, Long pageOrderId, P
         if (args.orderNo() != null && !args.orderNo().equalsIgnoreCase(code)) throw unclear();
         Integer score = args.score();
         String content = args.content();
-        if (original.strip().matches("(?:请|帮我)?给(?:个|一个)?好评[。！!]?")) {
+        var explicit = GOOD_REVIEW.matcher(compact(original));
+        if (explicit.matches()) {
             score = 5;
-            content = "对本次维修服务感到满意。";
+            // 用户给了反馈就原样填写，只有单说好评时才给通用文案。
+            content = explicit.group("feedback") == null ? "对本次维修服务感到满意。" : explicit.group("feedback");
         }
         if (score != null && (score < 1 || score > 5) || content != null && content.length() > 500) {
             throw BizException.of(ResultCode.PARAM_ERROR, "评价草稿需要 1–5 星和至多 500 字评语");
@@ -58,16 +60,84 @@ record ConciergeOperationCommand(Action action, String code, Long pageOrderId, P
     record PreviewArguments(String orderNo, Integer score, String content) {}
 
     private static final String PREFIX = "(?:请(?:你)?(?:帮我)?|帮我|麻烦你?|我要|我想)?";
-    private static final String ORDER = "(?:(?:工单|订单|派单)?WO[0-9]{6,24}|这张(?:工单|订单|派单)|本单|该工单|当前工单|工单|订单|派单)";
+    private static final String ORDER = "(?:(?:工单|订单|派单)?WO[0-9]{6,24}|这张(?:暂停的|待接的)?(?:工单|订单|派单)|本人(?:的)?工单|本单|该工单|当前工单|工单|订单|派单)";
     private static final String WORKER = "(?:工号[：:]?[A-Z0-9-]{2,50}(?:的?师傅)?|这位师傅|该师傅|师傅)";
     private static final Pattern MENTIONED_ORDER =
             Pattern.compile("(?<![A-Z0-9])WO[0-9]{6,24}(?![A-Z0-9])", Pattern.CASE_INSENSITIVE);
     private static final Pattern ORDER_CODE = Pattern.compile("(WO[0-9]{6,24})", Pattern.CASE_INSENSITIVE);
     private static final Pattern WORKER_CODE = Pattern.compile("工号[：:]?([A-Z0-9-]{2,50})", Pattern.CASE_INSENSITIVE);
 
+    private static final String ASSIGN_TO_WORKER = "(?:一位|一名|另一名|其他)?(?:维修)?师傅";
+    private static final String CHOOSE_WORKER = "(?:[，,](?:请|先)?(?:显示|展示)(?:推荐人员|推荐(?:的)?(?:维修)?师傅)(?:供我选择(?:并确认)?|方便我选择|让我选择)?)?";
+    private static final String REVIEW_ORDER = "(?:这张已完工工单|" + ORDER + ")";
+    private static final Pattern GOOD_REVIEW = Pattern.compile(PREFIX
+            + "(?:给" + REVIEW_ORDER + "?(?:写|打|留)?(?:个|一个)?(?:好评|(?:五星|5星)(?:评价|好评))"
+            + "|为" + REVIEW_ORDER + "(?:起草|写)(?:一份|一条)?(?:五星|5星)(?:评价|好评)"
+            + "(?:[，,]先展示我要核对的评价草稿)?)(?:[，,](?<feedback>师傅[^，,。！!？?]{1,120}))?",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern ASSIGN = Pattern.compile(PREFIX
+            + "(?:(?:为|给)?" + ORDER + "派单|派单" + ORDER + "?|(?:把|将)" + ORDER + "派给" + ASSIGN_TO_WORKER + ")"
+            + CHOOSE_WORKER, Pattern.CASE_INSENSITIVE);
+    private static final Pattern REASSIGN = Pattern.compile(PREFIX
+            + "(?:改派" + ORDER + "?|(?:为|把|将)?" + ORDER + "(?:请)?改派(?:给" + ASSIGN_TO_WORKER + "|" + ASSIGN_TO_WORKER + ")?)"
+            + CHOOSE_WORKER, Pattern.CASE_INSENSITIVE);
+    private static final Pattern SUBMIT = Pattern.compile(PREFIX
+            + "(?:(?:为)?" + ORDER + "?(?:准备)?(?:提交完工|完工提交表单)|(?:上传完工照片并)?提交" + ORDER
+            + "完工|上传完工照片并提交完工)(?:[，,]我需要上传完工照片和填写处理记录[，,]确认后提交)?",
+            Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern PAUSE = Pattern.compile(PREFIX + "(?:暂停" + ORDER
+            + "|" + ORDER + "暂停)(?:[，,](?:原因是|因为)?(?<reason>[^，,。！!？?]{1,120}))?",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern RESUME = Pattern.compile(PREFIX + "(?:恢复" + ORDER
+            + "|" + ORDER + "恢复处理)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CANCEL = Pattern.compile(PREFIX + "取消" + ORDER, Pattern.CASE_INSENSITIVE);
+    private static final Pattern TRANSFER = Pattern.compile(PREFIX + "申请转单"
+            + "(?:[，,](?<reason>[^，,。！!？?]{1,120}))?", Pattern.CASE_INSENSITIVE);
+    private static final Pattern REJECT_TRANSFER = Pattern.compile(PREFIX + "驳回" + ORDER + "?转单申请",
+            Pattern.CASE_INSENSITIVE);
+
+    static ConciergeOperationCommand explicitPreview(String original, Long pageOrderId, String role) {
+        String text = compact(original);
+        // 整句匹配时仅打开待确认卡。评语细节、多个请求和其他自然表述仍交给工具模型。
+        if ("OWNER".equals(role) && GOOD_REVIEW.matcher(text).matches()) {
+            return evaluation(new PreviewArguments(null, 5, "对本次维修服务感到满意。"), original, pageOrderId);
+        }
+        // 就算命中快捷预览，仍走同一鉴权、状态复查与用户确认。
+        return switch (role) {
+            case "ADMIN" -> {
+                if (ASSIGN.matcher(text).matches()) yield preview(Action.ASSIGN_ORDER, original, pageOrderId, null);
+                if (REASSIGN.matcher(text).matches()) yield preview(Action.REASSIGN_ORDER, original, pageOrderId, null);
+                yield REJECT_TRANSFER.matcher(text).matches()
+                        ? preview(Action.REJECT_TRANSFER, original, pageOrderId, null) : null;
+            }
+            case "WORKER" -> {
+                var pause = PAUSE.matcher(text);
+                var transfer = TRANSFER.matcher(text);
+                if (pause.matches()) yield preview(Action.PAUSE_ORDER, original, pageOrderId, pause.group("reason"));
+                if (transfer.matches()) {
+                    yield preview(Action.REQUEST_TRANSFER, original, pageOrderId, transfer.group("reason"));
+                }
+                if (RESUME.matcher(text).matches()) yield preview(Action.RESUME_ORDER, original, pageOrderId, null);
+                yield SUBMIT.matcher(text).matches() ? preview(Action.SUBMIT_COMPLETION, original, pageOrderId, null) : null;
+            }
+            case "OWNER" -> CANCEL.matcher(text).matches() ? preview(Action.CANCEL_ORDER, original, pageOrderId, null) : null;
+            default -> null;
+        };
+    }
+
+    private static ConciergeOperationCommand preview(Action action, String original, Long pageOrderId, String reason) {
+        return extended(new ExtensionArguments(action, null, null, null, null, null, null, null, null, reason),
+                original, pageOrderId);
+    }
+
+    private static String compact(String original) {
+        return original.strip().replaceAll("\\s+", "").replaceAll("[。！!]+$", "");
+    }
+
     static ConciergeOperationCommand explicit(String original, Long pageOrderId) {
-        String compact = original.strip().replaceAll("\\s+", "").replaceAll("[。！!]+$", "");
-        // 整句只接受明确的单项指令。问句、否定句和包含多个动作的句子交给原有分流。
+        String compact = compact(original);
+        // 整句只接受明确的单项指令。缺少目标时继续生成候选，后端仍要求用户点选。
         for (Action action : Action.values()) {
             if (action.command != null && action.command.matcher(compact).matches()) {
                 var number = (action == Action.APPROVE_WORKER ? WORKER_CODE : ORDER_CODE).matcher(compact);
@@ -76,16 +146,6 @@ record ConciergeOperationCommand(Action action, String code, Long pageOrderId, P
             }
         }
         return null;
-    }
-
-    static ConciergeOperationCommand verify(Arguments args, String original, Long pageOrderId) {
-        var command = explicit(original, pageOrderId);
-        if (command == null || command.action() != args.action()) throw unclear();
-        String suggested = command.action() == Action.APPROVE_WORKER ? args.workerNo() : args.orderNo();
-        String unexpected = command.action() == Action.APPROVE_WORKER ? args.orderNo() : args.workerNo();
-        // 模型可以指出编号，最终编号取自原话。原话没带编号时由页面或用户点选工单。
-        if (unexpected != null || suggested != null && !suggested.strip().equalsIgnoreCase(command.code())) throw unclear();
-        return command;
     }
 
     private static BizException unclear() {
@@ -148,5 +208,4 @@ record ConciergeOperationCommand(Action action, String code, Long pageOrderId, P
         }
     }
 
-    record Arguments(Action action, String orderNo, String workerNo) {}
 }

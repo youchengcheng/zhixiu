@@ -28,15 +28,38 @@ final class ConciergeQueryIntent {
 
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final Pattern ORDER_NO = Pattern.compile("[A-Z0-9-]{6,50}");
+    private static final String LIST_PERIOD = "(?:目前|当前|现在|今天|昨天|本周|这周|上周|本月|这个月|上月|上个月|近7天|最近7天)";
+    private static final Pattern REPAIR_SYMPTOM = Pattern.compile(
+            "(?:故障|坏了|困人|被困|漏水|滴水|渗水|不加热|不制冷|不工作|不排水|不回充|关不紧|停运|停电|异响|异味)");
+    private static final Pattern SITE_TASK = Pattern.compile(
+            "(?:工单|订单|检修单|报修单|(?:发起|提交|取消|帮我|我要)报修|查询|统计|查看|列出|预约|维保记录|通知|公告|评价|接单|派单)");
+    private static final Pattern REPAIR_ADVICE = Pattern.compile(
+            "(?:怎么(?:办|处理|排查|做)|如何(?:处理|排查|应对)|处置方法|(?:坏了|被困|停运|漏水)[。？！?!]?$)");
+    // 简单状态列表没有隐含条件，直接构造与模型工具相同的已校验查询规格。
+    private static final Pattern SIMPLE_STATUS_LIST = Pattern.compile(
+            "(?:请|帮我)?(?:查询|查一下|查|查看|列出)(?<mine>我|我的|本人)?(?<range>" + LIST_PERIOD + ")?"
+                    + "(?<status>已完成|已经完成|待评价|已关闭|待接单|处理中|已暂停|已取消)的?"
+                    + "(?:工单|检修单|报修单|维修单|订单)(?:列表|清单)?[。？?！!]?"
+                    + "|(?<subject>我|我的|本人)?(?<window>" + LIST_PERIOD + ")?(?:有哪些|列一下)(?<owned>我的|本人)?"
+                    + "(?<listed>已完成|已经完成|待评价|已关闭|待接单|处理中|已暂停|已取消)的?"
+                    + "(?:工单|检修单|报修单|维修单|订单)[。？?！!]?");
     private final ConciergeToolModel model;
 
     Decision decide(String content, Long pageId, String role, Query previous) {
         // 已明确的办理命令直接进入同一鉴权与执行链路，减少模型把肯定指令误判为查询的机会。
         var explicitOperation = ConciergeOperationCommand.explicit(content, pageId);
-        if (explicitOperation != null && (explicitOperation.code() != null || explicitOperation.pageOrderId() != null
-                || explicitOperation.action().self())) {
+        if (explicitOperation != null) {
             return new Decision(null, null, explicitOperation);
         }
+
+        var preview = ConciergeOperationCommand.explicitPreview(content, pageId, role);
+        if (preview != null) return new Decision(null, null, preview);
+
+        var list = simpleStatusList(content, role);
+        if (list != null) return list;
+
+        // 明确的故障咨询无需先消耗一次模型请求做分类。正文仍走真实的知识检索与生成。
+        if (repairAdvice(content)) return new Decision(null, Route.KNOWLEDGE);
 
         // 模型只需知道当前是否有明确对象。具体页面 ID 和旧查询条件留在后端继承。
         String context = "角色：" + role + "；上海当前日期：" + LocalDate.now(BUSINESS_ZONE);
@@ -51,14 +74,12 @@ final class ConciergeQueryIntent {
             }
         }
         // 模型返回 name 和 arguments。名称决定走哪个固定分支，参数按该分支的 Java 类型读取。
-        var call = model.choose(content, context);
+        var call = model.choose(content, context, role);
         if (call.name() == null) throw new ModelFailure();
         return switch (call.name()) {
             case ConciergeToolModel.ORDERS -> orderList(model.arguments(call, OrderArgs.class), previous);
             case ConciergeToolModel.DETAIL -> detail(model.arguments(call, DetailArgs.class), content, pageId, previous);
             case ConciergeToolModel.LOAD -> load(model.arguments(call, LoadArgs.class), previous);
-            case ConciergeToolModel.OPERATION -> new Decision(null, null, ConciergeOperationCommand.verify(
-                    model.arguments(call, ConciergeOperationCommand.Arguments.class), content, pageId));
             case ConciergeToolModel.EVALUATION -> new Decision(null, null, ConciergeOperationCommand.evaluation(
                     model.arguments(call, ConciergeOperationCommand.PreviewArguments.class), content, pageId));
             case ConciergeToolModel.BATCH_APPROVAL -> new Decision(null, null, new ConciergeOperationCommand(
@@ -70,6 +91,45 @@ final class ConciergeQueryIntent {
                     Objects.requireNonNullElse(model.arguments(call, RouteArgs.class).route(), Route.UNSUPPORTED));
             default -> throw new ModelFailure();
         };
+    }
+
+    static boolean repairAdvice(String content) {
+        return REPAIR_SYMPTOM.matcher(content).find() && REPAIR_ADVICE.matcher(content).find()
+                && !SITE_TASK.matcher(content).find();
+    }
+
+    private static Decision simpleStatusList(String content, String role) {
+        var match = SIMPLE_STATUS_LIST.matcher(content.replaceAll("\\s+", ""));
+        if (!match.matches()) return null;
+        boolean mine = match.group("mine") != null || match.group("owned") != null || match.group("subject") != null;
+        // 管理员的「我的」含义不同，交给模型继续澄清，不扩大成管理端全站查询。
+        if (mine && "ADMIN".equals(role)) return null;
+        String label = Objects.requireNonNullElseGet(match.group("status"), () -> match.group("listed"));
+        // 师傅使用「待接单」也可能指派给自己的定向工单，保留模型对这一工作流的理解。
+        if ("WORKER".equals(role) && "待接单".equals(label)) return null;
+        Status status = switch (label) {
+            case "已完成", "已经完成" -> Status.COMPLETED;
+            case "待评价" -> Status.WAITING_EVALUATION;
+            case "已关闭" -> Status.CLOSED;
+            case "待接单" -> Status.PENDING;
+            case "处理中" -> Status.GOING;
+            case "已暂停" -> Status.PAUSED;
+            case "已取消" -> Status.CANCELED;
+            default -> throw new IllegalStateException("不支持的工单状态");
+        };
+        String when = Objects.toString(match.group("range"), Objects.toString(match.group("window"), ""));
+        PeriodChoice choice = switch (when) {
+            case "今天" -> PeriodChoice.TODAY;
+            case "昨天" -> PeriodChoice.YESTERDAY;
+            case "这周", "本周" -> PeriodChoice.THIS_WEEK;
+            case "上周" -> PeriodChoice.LAST_WEEK;
+            case "本月", "这个月" -> PeriodChoice.THIS_MONTH;
+            case "上月", "上个月" -> PeriodChoice.LAST_MONTH;
+            case "近7天", "最近7天" -> PeriodChoice.LAST_7_DAYS;
+            default -> null;
+        };
+        // 使用同一时间规格换算相对日期，历史重查才能保持原来的范围。
+        return orderList(new OrderArgs(status, choice, null, null, null, null, mine, false), null);
     }
 
     private static Decision domain(DomainArgs args) {

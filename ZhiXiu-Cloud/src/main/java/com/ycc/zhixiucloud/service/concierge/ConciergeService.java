@@ -217,9 +217,9 @@ public class ConciergeService {
             Query query = decision.route() == Route.EXISTING
                     ? queries.existingQuery(content, role) : decision.query();
             if (query != null) {
-                // 业务方法先得到已授权的第一页和全量统计。新工具的首次答复再组织摘要。
+                // 列表的解读与表格复用同一批授权数据。只有详情中的评语还需要模型概括。
                 Table table = queries.execute(query, 1);
-                if (decision.query() != null) table = summarize(table);
+                if (query.kind() == ConciergeQueries.Kind.ORDER_LOOKUP) table = summarize(table);
                 // 历史只保留能重新鉴权的查询条件。模型摘要和评语原文均随本次 SSE 结果发送。
                 store.finish(sessionId, messageId, "", List.of(), query);
                 // 事件顺序固定，前端先渲染摘要，再由 finishEvents 交付表格和结束信号。
@@ -274,8 +274,8 @@ public class ConciergeService {
         // 只有工单详情评价需要把一条已授权的原文交给摘要模型，列表明细直接进入展示链路。
         int reviewColumn = table.columns().indexOf("评语");
         String review = reviewColumn >= 0 && !table.rows().isEmpty() ? table.rows().get(0).cells().get(reviewColumn) : "";
-        if ("—".equals(review)) review = "";
-        String summary = toolModel.summarize(table, review);
+        if (review.isBlank() || "—".equals(review)) return table;
+        String summary = toolModel.summarizeReview(table, review);
         return new Table(table.title(), table.columns(), table.rows(), table.total(), table.page(), table.hasMore(), summary);
     }
 
@@ -291,6 +291,15 @@ public class ConciergeService {
             output.accept(reply);
             return new Answer(reply, List.of());
         }
+        // 单一主题且能核对作者短指引时，原文和来源同时来自同一条当前知识。
+        if (ConciergeQueryIntent.repairAdvice(content)) {
+            var guide = knowledge.exactQuickGuide(content);
+            if (guide.isPresent()) {
+                var value = guide.get();
+                output.accept(value.text());
+                return new Answer(value.text(), List.of(value.citation()));
+            }
+        }
         List<Document> documents = retrieve(content);
         StringBuilder prompt = new StringBuilder(KNOWLEDGE_PROMPT);
         for (Document chunk : documents) {
@@ -298,7 +307,8 @@ public class ConciergeService {
         }
 
         StringBuilder answer = new StringBuilder();
-        streamRetry.consume(() -> client.prompt().system(prompt.toString()).user(content).stream().content(), delta -> {
+        streamRetry.consume(() -> client.prompt().system(prompt.toString()).user(content)
+                .options(toolModel.knowledgeOptions()).stream().content(), delta -> {
             answer.append(delta);
             output.accept(delta);
         }, sessionId);
