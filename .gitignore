@@ -8,6 +8,7 @@
 # 其他未指定文档、设计评审、源码备份、临时目录仍不提交
 /*
 !/.gitignore
+!/GLOBAL-AI-CONCIERGE-PLAN.md
 !/ZhiXiu-Cloud/
 !/ZhiXiu-Vue3/
 !/知识库/
@@ -18,8 +19,11 @@
 # ========== 工程内非交付内容 ==========
 # AI 协作约定文件（前后端各自的 AGENTS.md）
 **/AGENTS.md
-# 后端开发规范文档与本机环境初始化脚本
-/ZhiXiu-Cloud/docs/
+# 后端工程文档默认不提交，只放行已批准的全局 AI 方案与阶段交付文档
+!/ZhiXiu-Cloud/docs/
+/ZhiXiu-Cloud/docs/*
+!/ZhiXiu-Cloud/docs/ai-concierge/
+!/ZhiXiu-Cloud/docs/ai-concierge/*.md
 
 # ========== Java / Maven ==========
 target/
