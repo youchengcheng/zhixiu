@@ -252,6 +252,7 @@ class ConciergeOperationService {
     }
 
     private static void requireRole(Action action, LoginUser actor) {
-        if (!action.role.equals(actor.getRoleCode())) throw BizException.of(ResultCode.FORBIDDEN);
+        // 动作目录允许一个能力声明多个角色；最终仍以服务端登录角色为准。
+        if (!action.allowedFor(actor.getRoleCode())) throw BizException.of(ResultCode.FORBIDDEN);
     }
 }

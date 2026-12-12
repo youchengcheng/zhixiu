@@ -35,6 +35,8 @@ record ConciergeOperationCommand(Action action, String code, Long pageOrderId, P
         if (args.action() == null || !args.action().extended()) throw unclear();
         String code = args.action().order() ? mentionedOrder(original) : null;
         if (args.orderNo() != null && !args.orderNo().equalsIgnoreCase(code)) throw unclear();
+        // 师傅姓名只作为候选线索，错误码与字段规则保持一致，超长载荷直接拒绝。
+        if (args.workerName() != null && args.workerName().strip().length() > 50) throw unclear();
         // 数字目标或工单号只能来自原话，模型不能把数据库 ID 猜进办理参数。
         if (args.reference() != null && (!args.reference().matches("[0-9]{1,19}")
                 || !Pattern.compile("(?<![0-9])" + args.reference() + "(?![0-9])").matcher(original).find())) throw unclear();
@@ -55,7 +57,32 @@ record ConciergeOperationCommand(Action action, String code, Long pageOrderId, P
     }
 
     record ExtensionArguments(Action action, String orderNo, String reference, String title, String body,
-                              String targetRole, String startAt, String endAt, String affectedArea, String reason) {}
+                              String targetRole, String startAt, String endAt, String affectedArea, String reason,
+                              String workerName, String reply, Integer feedbackStatus) {
+        /**
+         * 构造“上一轮推荐结果后派给某位师傅”的办理参数。
+         *
+         * <p>追问原话通常只有“派给首选”或“派给第二个”，不会再次包含工单号。
+         * 工单由调用方通过 pageOrderId 传入并在后端重新鉴权，这里保持 orderNo
+         * 为空，避免把上一轮文本误当成当前原话中的工单号。其余未使用的办理
+         * 字段显式填 null，既表达“本动作不接收这些参数”，也避免位置参数遗漏。</p>
+         */
+        static ExtensionArguments assignment(String workerName) {
+            return new ExtensionArguments(Action.ASSIGN_ORDER,
+                    null,       // orderNo：追问原话没有重复工单号
+                    null,       // reference：公告或通知 ID
+                    null,       // title：公告标题
+                    null,       // body：公告正文
+                    null,       // targetRole：公告受众
+                    null,       // startAt：公告开始时间
+                    null,       // endAt：公告结束时间
+                    null,       // affectedArea：公告影响范围
+                    null,       // reason：办理说明
+                    workerName, // workerName：上一轮推荐表已核对的姓名
+                    null,       // reply：反馈回复正文
+                    null);      // feedbackStatus：反馈处理状态
+        }
+    }
 
     record PreviewArguments(String orderNo, Integer score, String content) {}
 
@@ -127,7 +154,8 @@ record ConciergeOperationCommand(Action action, String code, Long pageOrderId, P
     }
 
     private static ConciergeOperationCommand preview(Action action, String original, Long pageOrderId, String reason) {
-        return extended(new ExtensionArguments(action, null, null, null, null, null, null, null, null, reason),
+        return extended(new ExtensionArguments(action, null, null, null, null, null, null, null, null, reason,
+                        null, null, null),
                 original, pageOrderId);
     }
 
@@ -164,8 +192,10 @@ record ConciergeOperationCommand(Action action, String code, Long pageOrderId, P
         BATCH_APPROVE_WORKERS("ADMIN", "批量通过师傅审核", null),
         PUBLISH_ANNOUNCEMENT("ADMIN", "发布公告", null),
         WITHDRAW_ANNOUNCEMENT("ADMIN", "下架公告", null),
+        REPLY_FEEDBACK("ADMIN", "回复反馈", null),
         CREATE_REPAIR("OWNER", "提交报修", null),
         READ_NOTIFICATION("OWNER", "标记通知已读", null),
+        READ_ALL_NOTIFICATIONS("ADMIN,OWNER,WORKER", "标记全部通知已读", null),
         PAUSE_ORDER("WORKER", "暂停工单", null),
         RESUME_ORDER("WORKER", "恢复工单", null),
         ASSIGN_ORDER("ADMIN", "派单", null),
@@ -193,7 +223,8 @@ record ConciergeOperationCommand(Action action, String code, Long pageOrderId, P
         boolean extended() {
             return switch (this) {
                 case PUBLISH_ANNOUNCEMENT, WITHDRAW_ANNOUNCEMENT, CREATE_REPAIR, READ_NOTIFICATION,
-                     PAUSE_ORDER, RESUME_ORDER, ASSIGN_ORDER, REASSIGN_ORDER, REJECT_TRANSFER,
+                     READ_ALL_NOTIFICATIONS, REPLY_FEEDBACK, PAUSE_ORDER, RESUME_ORDER, ASSIGN_ORDER,
+                     REASSIGN_ORDER, REJECT_TRANSFER,
                      CANCEL_ORDER, REQUEST_TRANSFER, SUBMIT_COMPLETION -> true;
                 default -> false;
             };
@@ -205,6 +236,11 @@ record ConciergeOperationCommand(Action action, String code, Long pageOrderId, P
                      ASSIGN_ORDER, REASSIGN_ORDER, REJECT_TRANSFER, CANCEL_ORDER, REQUEST_TRANSFER, SUBMIT_COMPLETION -> true;
                 default -> false;
             };
+        }
+
+        boolean allowedFor(String roleCode) {
+            // 一个动作可由多个角色使用，权限仍以服务端登录角色为准。
+            return java.util.Arrays.asList(role.split(",")).contains(roleCode);
         }
     }
 

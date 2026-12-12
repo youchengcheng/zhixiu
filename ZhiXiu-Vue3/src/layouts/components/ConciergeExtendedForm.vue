@@ -13,11 +13,13 @@ const categories = ref([])
 const images = ref([])
 const loading = ref(false)
 const error = ref('')
+// 表单一次性初始化所有动作字段。未使用字段保持空值，切换动作时不会复用旧值。
 const form = reactive({
   ...preview.form, propertyId: '', contactPhone: '', expectedVisitTime: '',
   title: preview.form?.title ?? preview.title ?? '', body: preview.body ?? '',
   targetRole: preview.targetRole ?? '', startAt: preview.startAt || '', endAt: preview.endAt || '',
-  affectedArea: preview.affectedArea || '', reason: preview.reason ?? '', workerId: ''
+  affectedArea: preview.affectedArea || '', reason: preview.reason ?? '', workerId: preview.workerId ?? '',
+  reply: preview.reply ?? '', status: preview.feedbackStatus ?? 1
 })
 const assignment = action === 'ASSIGN_ORDER' || action === 'REASSIGN_ORDER'
 const finishOrder = action === 'SUBMIT_COMPLETION'
@@ -27,6 +29,7 @@ const timedNotice = computed(() => preview.requiresSchedule || form.startAt || f
 const labels = {
   PUBLISH_ANNOUNCEMENT: '确认发布', WITHDRAW_ANNOUNCEMENT: '确认下架', CREATE_REPAIR: '确认提交报修',
   READ_NOTIFICATION: '确认标为已读', PAUSE_ORDER: '确认暂停', RESUME_ORDER: '确认恢复',
+  READ_ALL_NOTIFICATIONS: '全部标为已读', REPLY_FEEDBACK: '确认回复',
   ASSIGN_ORDER: '确认派单', REASSIGN_ORDER: '确认改派', REJECT_TRANSFER: '确认驳回转单',
   CANCEL_ORDER: '确认取消', REQUEST_TRANSFER: '确认申请转单', SUBMIT_COMPLETION: '确认提交完工'
 }
@@ -63,6 +66,9 @@ function confirm() {
     // 统一由原草稿服务校验房产、分类和附件。只发最终编辑内容，不发草稿标识。
     emit('confirm', { propertyId, categoryId, title, description, urgency, contactPhone, expectedVisitTime,
       faultDuration, affectScope, safetyFlag, deviceInfo, images: images.value.join(',') })
+  } else if (action === 'REPLY_FEEDBACK') {
+    // 回复正文和状态只提交用户最终编辑后的值，不回传模型原始参数。
+    emit('confirm', { reply: form.reply, status: form.status })
   } else {
     if (finishOrder && !images.value.length) {
       error.value = '请上传至少 1 张完工照片'
@@ -138,6 +144,21 @@ function confirm() {
       <button v-if="error && !properties.length" type="button" :disabled="loading" @click="loadOptions">重读房产和分类</button>
       <p v-if="error" role="alert">{{ error }}</p>
     </template>
+    <template v-else-if="action === 'REPLY_FEEDBACK'">
+      <p>{{ preview.title }}</p>
+      <p class="extended-form__body">{{ preview.body }}</p>
+      <label>回复内容
+        <textarea v-model.trim="form.reply" maxlength="500" rows="4" required :disabled="busy"></textarea>
+      </label>
+      <label>处理状态
+        <select v-model.number="form.status" required :disabled="busy">
+          <option :value="1">处理中</option><option :value="2">已处理</option><option :value="3">关闭</option>
+        </select>
+      </label>
+    </template>
+    <template v-else-if="action === 'READ_ALL_NOTIFICATIONS'">
+      <p>确认后将把本人当前 {{ preview.unreadCount }} 条未读通知全部标记为已读。</p>
+    </template>
     <template v-else>
       <p v-if="preview.orderNo">工单 {{ preview.orderNo }}</p>
       <p v-if="preview.title">{{ preview.title }}</p>
@@ -151,6 +172,9 @@ function confirm() {
         </select>
       </label>
       <p v-if="assignment && !preview.workers?.length">当前没有合适的师傅可供选择。</p>
+      <p v-else-if="assignment && preview.workerSelectionHint" class="extended-form__hint">
+        {{ preview.workerSelectionHint }}
+      </p>
       <label v-if="showReason">{{ finishOrder ? '处理说明' : action === 'PAUSE_ORDER' ? '暂停原因' : '办理说明' }}
         <textarea v-model.trim="form.reason" :required="requiredReason" :maxlength="finishOrder ? 1000 : 200"
           rows="3" :disabled="busy"></textarea>
@@ -176,4 +200,5 @@ function confirm() {
   font: inherit;
 }
 .extended-form__body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.extended-form__hint { margin: 0; color: var(--color-text-2); font-size: .8125rem; }
 </style>

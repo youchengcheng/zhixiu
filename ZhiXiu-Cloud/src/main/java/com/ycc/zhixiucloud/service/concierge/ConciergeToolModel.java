@@ -74,11 +74,14 @@ class ConciergeToolModel {
             管理员明确要求批量通过全部待审或已显示待审师傅，用 prepare_batch_worker_approval。
             指定其他筛选条件的批量指令用 CLARIFY_QUERY，查询待审核名单用 EXISTING。
             要求拟稿并发布、编辑后发布已有草稿、下架公告，或发起报修、标记本人单条通知已读、暂停/恢复工单，选 prepare_extended_operation。
+            管理员要求回复或处理问题反馈时选 REPLY_FEEDBACK。任何角色要求把本人全部通知标为已读时选 READ_ALL_NOTIFICATIONS。
             reference 是原话给出的公告或通知数字 ID，标题仅做候选定位。公告起止时间用上海本地 ISO 日期时间，
             仅填写能从原话确定的时间，明天按给出的当前日期换算；影响范围和受众有缺失时留空。
             报修只响应明确建单或报修请求；维修咨询和故障排查按原路径。只准备预览，不提交业务。
             管理员要求派单时，即使说「先推荐我再确认」，也用 prepare_extended_operation 的 ASSIGN_ORDER；
             要换师傅用 REASSIGN_ORDER。只有单纯查看推荐师傅才用 RECOMMENDED_WORKERS。
+            上一条已展示推荐师傅时，「派给首选」「派给第二个」「那就派给某位师傅」仍用 ASSIGN_ORDER，
+            workerName 填推荐表里的姓名；不要自行猜姓名，也不要填写内部 ID。若原话只给序号，先按顺序还原姓名。
             师傅上传完工照片或填写完工说明以提交工单，用 SUBMIT_COMPLETION。
             “暂停工单”用 PAUSE_ORDER，“恢复这个暂停的工单”用 RESUME_ORDER。
             通过转单、驳回转单、取消本人工单、申请转单也走 prepare_extended_operation。照片只由师傅在表单上传。
@@ -137,7 +140,9 @@ class ConciergeToolModel {
              "orderNo":{"type":"string"},"reference":{"type":"string"},"title":{"type":"string"},
              "body":{"type":"string"},"targetRole":{"type":"string","enum":["ALL","OWNER","WORKER"]},
              "startAt":{"type":"string"},"endAt":{"type":"string"},"affectedArea":{"type":"string"},
-             "reason":{"type":"string"}}
+             "reason":{"type":"string"},"workerName":{"type":"string","maxLength":50},
+             "reply":{"type":"string","maxLength":500},
+             "feedbackStatus":{"type":"integer","enum":[1,2,3]}}
             """;
 
     private final ObjectProvider<ChatModel> models;
@@ -177,7 +182,7 @@ class ConciergeToolModel {
             tools.add(tool);
         }
         // 只把本角色的预览动作放入枚举，减少管理员派单与师傅接单等互相干扰。
-        String allowed = Arrays.stream(Action.values()).filter(Action::extended).filter(action -> action.role.equals(role))
+        String allowed = Arrays.stream(Action.values()).filter(Action::extended).filter(action -> action.allowedFor(role))
                 .map(Action::name).map(name -> "\"" + name + "\"").collect(Collectors.joining(","));
         tools.add(tool(EXTENDED, "生成待确认的业务办理卡，要求办理时选择本工具，即使用户先要求推荐",
                 EXTENDED_PROPERTIES.formatted(allowed), ",\"required\":[\"action\"]"));

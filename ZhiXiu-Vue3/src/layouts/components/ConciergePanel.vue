@@ -33,15 +33,47 @@ const logElement = ref(null)
 const launcher = ref(null)
 const viewportHeight = ref(0)
 const viewportTop = ref(0)
+const viewportWidth = ref(0)
 const narrow = ref(false)
+const preferredDrawerWidth = ref(480)
+const launcherPosition = ref(null)
+const launcherHeight = ref(44)
+const launcherDragging = ref(false)
+const minimumDrawerWidth = 360
+const tablePreviewSize = 3
+const layoutStorageKey = 'zhixiu.concierge.layout'
+// 为 AI 管家预留高于业务弹层的层级，展开时面板覆盖入口。
+const launcherZIndex = 10000
+let drawerDrag = null
+let launcherDrag = null
+let suppressLauncherClick = false
 let abort = null
 let activeRun = null
 let disposed = false
 
 const title = computed(() => sessions.value.find(item => item.id === selected.value)?.title || '新对话')
+const maximumDrawerWidth = computed(() => Math.max(minimumDrawerWidth, viewportWidth.value - 24))
+const drawerWidth = computed(() => clamp(preferredDrawerWidth.value, minimumDrawerWidth, maximumDrawerWidth.value))
 const drawerStyle = computed(() => narrow.value && viewportHeight.value
   ? { '--concierge-height': viewportHeight.value + 'px', '--concierge-top': viewportTop.value + 'px' }
   : {})
+const launcherBounds = computed(() => {
+  const gap = narrow.value ? 12 : 20
+  const top = viewportTop.value + gap
+  return {
+    top,
+    travel: Math.max(0, viewportHeight.value - launcherHeight.value - gap * 2)
+  }
+})
+const launcherStyle = computed(() => {
+  if (launcherPosition.value === null) return {}
+  const { top, travel } = launcherBounds.value
+  return {
+    '--concierge-launch-top': `${top + launcherPosition.value * travel}px`,
+    '--concierge-viewport-start': `${viewportTop.value}px`,
+    '--concierge-launch-max': `${viewportTop.value + viewportHeight.value - launcherHeight.value}px`
+  }
+})
 const choices = computed(() => {
   const roleChoice = {
     OWNER: '哪些工单已经完成？',
@@ -54,13 +86,25 @@ const choices = computed(() => {
 
 function syncViewport() {
   narrow.value = window.matchMedia('(max-width: 640px)').matches
+  viewportWidth.value = window.innerWidth
   viewportHeight.value = window.visualViewport?.height || window.innerHeight
   viewportTop.value = window.visualViewport?.offsetTop || 0
+  launcherHeight.value = launcher.value?.offsetHeight || launcherHeight.value
 }
 
 onMounted(() => {
   syncViewport()
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(layoutStorageKey))
+    if (Number.isFinite(saved?.width)) preferredDrawerWidth.value = Math.max(minimumDrawerWidth, saved.width)
+    if (Number.isFinite(saved?.position)) launcherPosition.value = clamp(saved.position, 0, 1)
+  } catch {
+    // 存储不可用或记录损坏时，使用默认宽度和右下角位置。
+  }
   window.addEventListener('resize', syncViewport)
+  window.addEventListener('pointermove', trackLayoutPointer, true)
+  window.addEventListener('pointerup', finishLayoutPointer, true)
+  window.addEventListener('pointercancel', finishLayoutPointer, true)
   window.visualViewport?.addEventListener('resize', syncViewport)
   window.visualViewport?.addEventListener('scroll', syncViewport)
 })
@@ -70,9 +114,117 @@ onBeforeUnmount(() => {
   activeRun = null
   abort?.()
   window.removeEventListener('resize', syncViewport)
+  window.removeEventListener('pointermove', trackLayoutPointer, true)
+  window.removeEventListener('pointerup', finishLayoutPointer, true)
+  window.removeEventListener('pointercancel', finishLayoutPointer, true)
   window.visualViewport?.removeEventListener('resize', syncViewport)
   window.visualViewport?.removeEventListener('scroll', syncViewport)
 })
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value))
+}
+
+function saveLayout() {
+  try {
+    window.localStorage.setItem(layoutStorageKey, JSON.stringify({
+      width: preferredDrawerWidth.value, position: launcherPosition.value
+    }))
+  } catch {
+    // 本轮页面仍可调整，浏览器禁用存储时无需中断交互。
+  }
+}
+
+function trackLayoutPointer(event) {
+  // 即使指针移出边框或图标，窗口仍能处理当前手势。
+  if (drawerDrag?.id === event.pointerId) resizeDrawer(event)
+  if (launcherDrag?.id === event.pointerId) moveLauncher(event)
+}
+
+function finishLayoutPointer(event) {
+  if (drawerDrag?.id === event.pointerId) finishDrawerResize(event)
+  if (launcherDrag?.id === event.pointerId) finishLauncherDrag(event)
+}
+
+function startDrawerResize(event) {
+  if (!event.isPrimary || event.button !== 0) return
+  event.preventDefault()
+  event.currentTarget.focus({ preventScroll: true })
+  // 指针离开细窄的边框后仍由边框接收移动和松手事件。
+  event.currentTarget.setPointerCapture(event.pointerId)
+  drawerDrag = { id: event.pointerId, x: event.clientX, width: drawerWidth.value }
+}
+
+function resizeDrawer(event) {
+  if (drawerDrag?.id !== event.pointerId) return
+  // 抽屉右边固定，指针左移时增加宽度。
+  preferredDrawerWidth.value = clamp(drawerDrag.width + drawerDrag.x - event.clientX,
+    minimumDrawerWidth, maximumDrawerWidth.value)
+}
+
+function finishDrawerResize(event) {
+  if (drawerDrag?.id !== event.pointerId) return
+  drawerDrag = null
+  saveLayout()
+}
+
+function resizeDrawerByKey(event) {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  event.preventDefault()
+  const step = event.key === 'ArrowLeft' ? 24 : -24
+  preferredDrawerWidth.value = clamp(drawerWidth.value + step, minimumDrawerWidth, maximumDrawerWidth.value)
+  saveLayout()
+}
+
+function startLauncherDrag(event) {
+  if (!event.isPrimary || event.button !== 0) return
+  const button = event.currentTarget
+  launcherHeight.value = button.offsetHeight
+  launcherDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, top: button.getBoundingClientRect().top }
+  suppressLauncherClick = false
+  button.setPointerCapture(event.pointerId)
+}
+
+function moveLauncher(event) {
+  if (launcherDrag?.id !== event.pointerId) return
+  const dy = event.clientY - launcherDrag.y
+  // 保留轻触容差。超过阈值后即使横向拖动，也只沿右边缘调整高度。
+  if (!launcherDragging.value && Math.hypot(event.clientX - launcherDrag.x, dy) < 5) return
+  launcherDragging.value = true
+  setLauncherTop(launcherDrag.top + dy)
+}
+
+function setLauncherTop(top) {
+  const bounds = launcherBounds.value
+  if (!bounds.travel) return
+  // 保存的是可移动范围内的比例，窗口变高或变矮时仍能恢复到相近位置。
+  launcherPosition.value = clamp((top - bounds.top) / bounds.travel, 0, 1)
+}
+
+function finishLauncherDrag(event) {
+  if (launcherDrag?.id !== event.pointerId) return
+  launcherDrag = null
+  if (!launcherDragging.value) return
+  launcherDragging.value = false
+  suppressLauncherClick = true
+  saveLayout()
+}
+
+function moveLauncherByKey(event) {
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+  event.preventDefault()
+  setLauncherTop(event.currentTarget.getBoundingClientRect().top + (event.key === 'ArrowUp' ? -36 : 36))
+  saveLayout()
+}
+
+function openFromLauncher(event) {
+  // 拖动松手也可能产生 click。键盘激活与下一次实际轻触仍可打开。
+  if (suppressLauncherClick && event.detail !== 0) {
+    suppressLauncherClick = false
+    return
+  }
+  show()
+}
 
 async function loadSessions(page = 1) {
   if (sessionsLoading.value) return false
@@ -226,7 +378,10 @@ function run(turn, operationRequest = null) {
       // 旧请求的迟到事件不得覆盖当前回合。摘要和表格根据不同事件分别更新。
       if (activeRun !== turn) return
       if (event === 'message') turn.answer += data.delta || ''
-      if (event === 'table') turn.table = data
+      if (event === 'table') {
+        turn.table = data
+        turn.tableExpanded = false
+      }
       if (event === 'citations') turn.citations = data.items || []
       if (event === 'link') turn.link = data
       if (event === 'operation') {
@@ -278,6 +433,7 @@ async function loadTable(turn, page = 1) {
     // 翻页接口已按当前权限重查，使用这次返回的摘要和表格一起刷新显示。
     turn.answer = table.summary || ''
     turn.table = table
+    turn.tableExpanded = false
   } catch (error) {
     turn.answer = ''
     turn.table = null
@@ -285,6 +441,15 @@ async function loadTable(turn, page = 1) {
   } finally {
     turn.tableLoading = false
   }
+}
+
+function visibleRows(turn) {
+  // 默认给结论留出空间，用户需要明细时再展开当前页全部行。
+  return turn.tableExpanded ? turn.table.rows : turn.table.rows.slice(0, tablePreviewSize)
+}
+
+function toggleRows(turn) {
+  turn.tableExpanded = !turn.tableExpanded
 }
 
 function navigate(path) {
@@ -308,26 +473,37 @@ function onComposerKey(event) {
 </script>
 
 <template>
-  <button ref="launcher" type="button" class="concierge-launch" :aria-expanded="open" @click="show">
-    <el-icon aria-hidden="true"><ChatDotRound /></el-icon>
-    <span>AI 管家</span>
-  </button>
+  <Teleport to="body">
+    <button ref="launcher" type="button" class="concierge-launch"
+      :class="{ 'is-dragging': launcherDragging, 'is-positioned': launcherPosition !== null }"
+      :style="launcherStyle" :aria-expanded="open" title="点击打开，沿右侧拖动调整位置"
+      aria-description="用上下方向键调整位置"
+      @pointerdown="startLauncherDrag" @keydown="moveLauncherByKey" @click="openFromLauncher">
+      <el-icon aria-hidden="true"><ChatDotRound /></el-icon>
+      <span>AI 管家</span>
+    </button>
+  </Teleport>
   <el-drawer
     v-model="open"
     title="AI 管家"
     direction="rtl"
     append-to-body
+    :z-index="launcherZIndex + 1"
     :modal="narrow"
     :modal-penetrable="!narrow"
     :lock-scroll="narrow"
     :with-header="false"
-    :size="narrow ? '100%' : 'min(480px, 100vw)'"
+    :size="narrow ? '100%' : `${drawerWidth}px`"
     :style="drawerStyle"
     class="concierge-drawer"
     @opened="scrollToEnd(true)"
     @closed="launcher?.focus()"
   >
     <section class="concierge-panel" aria-label="AI 管家">
+      <div v-if="!narrow" class="concierge-resize" role="separator" tabindex="0"
+        aria-label="调整 AI 管家宽度" aria-orientation="vertical" :aria-valuemin="minimumDrawerWidth"
+        :aria-valuemax="maximumDrawerWidth" :aria-valuenow="Math.round(drawerWidth)"
+        @pointerdown="startDrawerResize" @keydown="resizeDrawerByKey" />
       <header class="concierge-heading">
         <div class="concierge-heading__titles">
           <h2>AI 管家</h2>
@@ -401,7 +577,7 @@ function onComposerKey(event) {
                   <table class="concierge-table">
                     <thead><tr><th v-for="col in turn.table.columns" :key="col" scope="col">{{ col }}</th></tr></thead>
                     <tbody>
-                      <tr v-for="(entry, index) in turn.table.rows" :key="index">
+                      <tr v-for="(entry, index) in visibleRows(turn)" :key="index">
                         <td v-for="(cell, column) in entry.cells" :key="column">
                           <button v-if="column === 0 && entry.path" type="button" class="concierge-link"
                             @click="navigate(entry.path)">{{ cell }}</button>
@@ -412,6 +588,11 @@ function onComposerKey(event) {
                   </table>
                 </div>
                 <p v-else class="concierge-muted">暂无符合条件的记录。</p>
+                <div v-if="turn.table.rows.length > tablePreviewSize" class="concierge-results__more">
+                  <button type="button" class="concierge-link" @click="toggleRows(turn)">
+                    {{ turn.tableExpanded ? '收起明细' : `展开全部 ${turn.table.rows.length} 行` }}
+                  </button>
+                </div>
                 <div v-if="turn.table.page > 1 || turn.table.hasMore" class="concierge-results__pages">
                   <button type="button" class="concierge-link" :disabled="turn.tableLoading || turn.table.page <= 1 || !turn.id"
                     @click="loadTable(turn, turn.table.page - 1)">上一页</button>
@@ -492,10 +673,11 @@ function onComposerKey(event) {
 
 <style scoped>
 .concierge-launch {
+  --concierge-launch-gap: 20px;
   position: fixed;
-  z-index: 30;
+  z-index: v-bind(launcherZIndex);
   inset-inline-end: max(20px, env(safe-area-inset-right));
-  inset-block-end: max(20px, env(safe-area-inset-bottom));
+  inset-block-end: max(var(--concierge-launch-gap), env(safe-area-inset-bottom));
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -508,7 +690,21 @@ function onComposerKey(event) {
   box-shadow: var(--shadow-md);
   font: inherit;
   font-weight: 600;
-  cursor: pointer;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.concierge-launch.is-dragging { cursor: grabbing; }
+.concierge-launch.is-positioned {
+  /* 在可视区域内恢复拖动位置，同时避开移动设备的上下安全区。 */
+  inset-block-start: clamp(
+    calc(var(--concierge-viewport-start) + max(var(--concierge-launch-gap), env(safe-area-inset-top))),
+    var(--concierge-launch-top),
+    calc(var(--concierge-launch-max) - max(var(--concierge-launch-gap), env(safe-area-inset-bottom)))
+  );
+  inset-block-end: auto;
 }
 
 .concierge-launch:hover, .concierge-send:hover:not(:disabled) { background: var(--color-ai-hover); }
@@ -521,7 +717,29 @@ function onComposerKey(event) {
 
 :global(.concierge-drawer .el-drawer__body) { padding: 0; overflow: hidden; }
 
-.concierge-panel { display: flex; flex-direction: column; height: 100%; color: var(--color-text-1); }
+.concierge-panel { position: relative; display: flex; flex-direction: column; height: 100%; color: var(--color-text-1); }
+.concierge-resize {
+  position: absolute;
+  z-index: 2;
+  inset-block: 0;
+  inset-inline-start: 0;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+.concierge-resize::before {
+  content: '';
+  width: 3px;
+  height: 32px;
+  border-radius: var(--radius-full);
+  background: var(--color-text-2);
+  opacity: .45;
+}
+.concierge-resize:hover::before, .concierge-resize:focus-visible::before { opacity: 1; }
+.concierge-resize:focus-visible { outline: 2px solid var(--color-ai); outline-offset: -2px; }
 .concierge-heading { display: flex; align-items: center; gap: 5px; padding: 16px; border-bottom: 1px solid var(--color-border); }
 .concierge-heading__titles { flex: 1; min-width: 0; }
 .concierge-heading h2 { margin: 0; font-size: 1rem; font-weight: 650; }
@@ -551,6 +769,7 @@ function onComposerKey(event) {
 .concierge-earlier { margin: 0 0 14px; }
 .concierge-results { margin-top: 8px; border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; }
 .concierge-results__heading, .concierge-results__pages { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 8px 10px; background: var(--color-bg-sunken); font-size: .8125rem; }
+.concierge-results__more { padding: 4px 10px 7px; background: var(--color-bg-sunken); }
 .concierge-results__heading > span { flex: none; white-space: nowrap; }
 .concierge-results > .concierge-muted { padding-inline: 10px; }
 .concierge-table-scroll { overflow-x: auto; }
@@ -570,7 +789,7 @@ function onComposerKey(event) {
 .concierge-panel button:focus-visible, .concierge-launch:focus-visible, .concierge-table-scroll:focus-visible { outline: 2px solid var(--color-ai); outline-offset: 2px; }
 
 @media (max-width: 640px) {
-  .concierge-launch { inset-inline-end: max(12px, env(safe-area-inset-right)); inset-block-end: max(12px, env(safe-area-inset-bottom)); }
+  .concierge-launch { --concierge-launch-gap: 12px; inset-inline-end: max(12px, env(safe-area-inset-right)); }
   .concierge-heading, .concierge-messages, .concierge-history { padding-inline: 12px; }
   .concierge-heading { padding-top: max(12px, env(safe-area-inset-top)); padding-bottom: 9px; }
   .concierge-footer { padding-inline: 12px; }

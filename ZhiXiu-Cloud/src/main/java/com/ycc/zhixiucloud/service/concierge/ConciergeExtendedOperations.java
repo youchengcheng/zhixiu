@@ -10,18 +10,22 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ycc.zhixiucloud.common.exception.BizException;
 import com.ycc.zhixiucloud.common.result.ResultCode;
 import com.ycc.zhixiucloud.entity.Announcement;
+import com.ycc.zhixiucloud.entity.Feedback;
 import com.ycc.zhixiucloud.entity.Notification;
 import com.ycc.zhixiucloud.mapper.AnnouncementMapper;
+import com.ycc.zhixiucloud.mapper.FeedbackMapper;
 import com.ycc.zhixiucloud.mapper.NotificationMapper;
 import com.ycc.zhixiucloud.request.AiDraftConfirmRequestVO;
 import com.ycc.zhixiucloud.request.AiSessionCreateRequestVO;
 import com.ycc.zhixiucloud.request.AnnouncementSaveRequestVO;
 import com.ycc.zhixiucloud.request.ConciergeRequest.ConfirmOperation;
+import com.ycc.zhixiucloud.request.FeedbackReplyRequestVO;
 import com.ycc.zhixiucloud.response.ConciergeResponse.OperationReceipt;
 import com.ycc.zhixiucloud.response.ConciergeResponse.OperationTarget;
 import com.ycc.zhixiucloud.security.LoginUser;
 import com.ycc.zhixiucloud.service.AiAssistantService;
 import com.ycc.zhixiucloud.service.AnnouncementService;
+import com.ycc.zhixiucloud.service.FeedbackService;
 import com.ycc.zhixiucloud.service.NotificationInboxService;
 import com.ycc.zhixiucloud.service.WorkOrderService;
 import com.ycc.zhixiucloud.service.concierge.ConciergeOperationCommand.Action;
@@ -37,6 +41,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 
@@ -46,6 +51,8 @@ class ConciergeExtendedOperations {
     private static final DateTimeFormatter NOTICE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private final AnnouncementMapper announcements;
     private final AnnouncementService announcementService;
+    private final FeedbackMapper feedbackRecords;
+    private final FeedbackService feedbackService;
     private final NotificationMapper notifications;
     private final NotificationInboxService inbox;
     private final WorkOrderService orders;
@@ -94,22 +101,37 @@ class ConciergeExtendedOperations {
                     preview.set("announcementSnapshot", snapshot(existing));
                 }
             }
-            case WITHDRAW_ANNOUNCEMENT, READ_NOTIFICATION -> {
+            case WITHDRAW_ANNOUNCEMENT, READ_NOTIFICATION, REPLY_FEEDBACK -> {
                 target = id(args.reference());
                 // 标题用于缩小候选范围，存在同名记录时仍由用户点选。
                 if (args.title() != null) {
                     String title = args.title().strip();
                     preview.put("filter", title.substring(0, Math.min(title.length(), 200)));
                 }
+                if (action == Action.REPLY_FEEDBACK) {
+                    // 模型只能带入文字候选，最终正文和状态仍由确认表单校验后提交。
+                    if (args.reply() != null) preview.put("reply", args.reply());
+                    if (args.feedbackStatus() != null) preview.put("feedbackStatus", args.feedbackStatus());
+                }
             }
             case PAUSE_ORDER, RESUME_ORDER, ASSIGN_ORDER, REASSIGN_ORDER, REJECT_TRANSFER,
                     CANCEL_ORDER, REQUEST_TRANSFER, SUBMIT_COMPLETION -> {
                 target = orderTargets.resolve(command, actor);
                 if (args.reason() != null) preview.put("reason", args.reason());
+                if ((action == Action.ASSIGN_ORDER || action == Action.REASSIGN_ORDER)
+                        && args.workerName() != null && !args.workerName().isBlank()) {
+                    // 模型只能给出姓名线索，真正的 workerId 必须来自随后重新读取的推荐候选。
+                    preview.put("requestedWorker", args.workerName().strip());
+                }
             }
             default -> throw invalid("不支持此办理动作");
         }
-        State state = action == Action.PUBLISH_ANNOUNCEMENT ? State.AWAIT_CONFIRM : State.AWAIT_TARGET;
+        if (action == Action.READ_ALL_NOTIFICATIONS) {
+            preview.put("title", "全部通知");
+            preview.put("unreadCount", inbox.unreadCount().count());
+        }
+        State state = action == Action.PUBLISH_ANNOUNCEMENT || action == Action.READ_ALL_NOTIFICATIONS
+                ? State.AWAIT_CONFIRM : State.AWAIT_TARGET;
         var operation = store.begin(session, message, actor, action, state == State.AWAIT_CONFIRM ? target : null,
                 state, preview, state == State.AWAIT_CONFIRM ? ConciergeOperationService.now().plusMinutes(15) : null);
         return target != null && state == State.AWAIT_TARGET ? select(session, operation.id(), actor, target) : operation;
@@ -150,6 +172,10 @@ class ConciergeExtendedOperations {
                     preview.set("announcementSnapshot", snapshot(entity));
                 }
                 case READ_NOTIFICATION -> preview.put("title", requireNotification(selected, actor).getTitle());
+                case REPLY_FEEDBACK -> {
+                    Feedback feedback = requireFeedback(selected);
+                    preview.put("title", feedback.getTitle()).put("body", feedback.getContent());
+                }
                 case PAUSE_ORDER, RESUME_ORDER, ASSIGN_ORDER, REASSIGN_ORDER, REJECT_TRANSFER, CANCEL_ORDER,
                         REQUEST_TRANSFER, SUBMIT_COMPLETION -> orderActions.fillPreview(operation.action(),
                             orderTargets.requireOrder(operation.action(), selected, actor), preview);
@@ -176,6 +202,15 @@ class ConciergeExtendedOperations {
             return new CandidatePage(rows.getRecords().stream().map(a -> new OperationTarget(a.getId(), a.getTitle())).toList(),
                     page, rows.getPages() > page);
         }
+        if (operation.action() == Action.REPLY_FEEDBACK) {
+            // 只列出待处理和已回复的反馈，避免模型把已关闭记录重新打开。
+            var rows = feedbackRecords.selectPage(new Page<>(page, 8), Wrappers.<Feedback>lambdaQuery()
+                    .in(Feedback::getStatus, 0, 1).like(!filter.isBlank(), Feedback::getTitle, filter)
+                    .orderByDesc(Feedback::getId));
+            return new CandidatePage(rows.getRecords().stream()
+                    .map(item -> new OperationTarget(item.getId(), item.getTitle())).toList(),
+                    page, rows.getPages() > page);
+        }
         return orderTargets.candidates(operation.action(), actor, page);
     }
 
@@ -198,6 +233,24 @@ class ConciergeExtendedOperations {
                     var notification = requireNotification(operation.targetId(), actor);
                     inbox.read(notification.getId());
                     yield complete(operation, "已标记为已读：" + notification.getTitle(), "/owner/notification");
+                }
+                case READ_ALL_NOTIFICATIONS -> {
+                    inbox.readAll();
+                    // 消息中心按角色挂在不同路由下。使用当前登录角色生成入口，
+                    // 保证业主、师傅和管理员都能从回执回到自己的通知页面。
+                    String notificationPath = "/" + actor.getRoleCode().toLowerCase(Locale.ROOT) + "/notification";
+                    yield complete(operation, "已将本人全部未读通知标记为已读。", notificationPath);
+                }
+                case REPLY_FEEDBACK -> {
+                    // 先按前端表单类型严格解码，再使用原请求对象的 Bean Validation。
+                    FeedbackReplyForm form = read(request.details(), FeedbackReplyForm.class);
+                    var reply = new FeedbackReplyRequestVO();
+                    reply.setReply(form.reply());
+                    reply.setStatus(form.status());
+                    validate(reply);
+                    // 真正写入仍调用现有反馈服务，保留其状态和事务规则。
+                    feedbackService.reply(operation.targetId(), reply);
+                    yield complete(operation, "已回复反馈：" + operation.preview().path("title").asText(), "/admin/feedback");
                 }
                 case PAUSE_ORDER, RESUME_ORDER -> {
                     boolean pause = operation.action() == Action.PAUSE_ORDER;
@@ -313,6 +366,12 @@ class ConciergeExtendedOperations {
         return current;
     }
 
+    private Feedback requireFeedback(Long id) {
+        var current = id == null ? null : feedbackRecords.selectById(id);
+        if (current == null) throw BizException.of(ResultCode.NOT_FOUND, "反馈不存在");
+        return current;
+    }
+
     private static LambdaQueryWrapper<Notification> notificationScope(LoginUser actor) {
         return Wrappers.<Notification>lambdaQuery().eq(Notification::getReceiverId, actor.getUserId())
                 .eq(Notification::getReceiverType, actor.getRoleCode());
@@ -365,6 +424,8 @@ class ConciergeExtendedOperations {
 
     private record AnnouncementForm(String title, String body, String targetRole, String startAt, String endAt,
                                     String affectedArea) {}
+
+    private record FeedbackReplyForm(String reply, Integer status) {}
 
     private record RepairForm(Long propertyId, Long categoryId, String title, String description, Integer urgency,
                               String contactPhone, String expectedVisitTime, String images, String faultDuration,

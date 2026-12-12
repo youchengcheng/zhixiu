@@ -294,9 +294,14 @@ public class ConciergeQueries {
                     .map(worker -> row(path(role, "order/" + order.id()), worker.getRealName(),
                             Objects.toString(worker.getCurrentLoad(), "—"), Objects.toString(worker.getMatchScore(), "—"),
                             worker.getReason())).toList();
+            // 首选姓名、分数和负载全部取自推荐服务结果，模型无需自行猜测人员。
+            String summary = rows.isEmpty()
+                    ? "工单 " + order.orderNo() + " 当前没有可用推荐师傅。"
+                    : "建议优先派给「" + recommended.get(0).getRealName() + "」，其综合匹配分为 "
+                    + recommended.get(0).getMatchScore() + "，当前在手 "
+                    + Objects.toString(recommended.get(0).getCurrentLoad(), "未知") + " 单。其余候选按匹配分排列。";
             return table("推荐维修师傅", List.of("师傅", "在手工单", "匹配分", "推荐原因"),
-                    page == 1 ? rows : List.of(), rows.size(), page,
-                    "工单 " + order.orderNo() + " 当前有 " + rows.size() + " 位推荐师傅。");
+                    page == 1 ? rows : List.of(), rows.size(), page, summary);
         }
         // 只问进度时复用工单时间线，组合问题则按请求字段组装一行详情。
         if (fields.equals(List.of(DetailField.PROGRESS))) {

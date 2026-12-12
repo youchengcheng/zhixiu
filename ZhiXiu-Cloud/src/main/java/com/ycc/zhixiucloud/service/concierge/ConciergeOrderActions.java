@@ -12,6 +12,7 @@ import com.ycc.zhixiucloud.request.ReassignOrderRequestVO;
 import com.ycc.zhixiucloud.request.SubmitOrderRequestVO;
 import com.ycc.zhixiucloud.request.TransferOrderRequestVO;
 import com.ycc.zhixiucloud.security.LoginUser;
+import com.ycc.zhixiucloud.response.RecommendWorkerResponseVO;
 import com.ycc.zhixiucloud.service.AssignService;
 import com.ycc.zhixiucloud.service.FileService;
 import com.ycc.zhixiucloud.service.WorkOrderService;
@@ -20,6 +21,8 @@ import com.ycc.zhixiucloud.service.concierge.ConciergeOperationStore.Operation;
 import com.ycc.zhixiucloud.service.concierge.ConciergeOperationStore.Receipt;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -35,8 +38,27 @@ class ConciergeOrderActions {
         if (dispatch(action)) {
             // 推荐师傅来自原推荐服务。将可选 ID 与当前工单版本一并冻结。
             preview.put("orderVersion", order.getVersion());
-            preview.set("workers", json.valueToTree(assignments.recommendWorkers(order.getId())));
+            List<RecommendWorkerResponseVO> workers = assignments.recommendWorkers(order.getId());
+            preview.set("workers", json.valueToTree(workers));
+            preselectWorker(preview, workers);
         }
+    }
+
+    private static void preselectWorker(ObjectNode preview, List<RecommendWorkerResponseVO> workers) {
+        String requested = preview.path("requestedWorker").asText("").strip();
+        if (requested.isBlank()) return;
+        // “审计师傅”中的“师傅”只是称呼，匹配时忽略它，姓名本身仍按推荐结果核对。
+        String needle = requested.endsWith("师傅") ? requested.substring(0, requested.length() - 2).strip() : requested;
+        List<RecommendWorkerResponseVO> matches = workers.stream()
+                .filter(worker -> worker.getRealName() != null && (worker.getRealName().equals(needle)
+                        || worker.getRealName().contains(needle) || needle.contains(worker.getRealName())))
+                .toList();
+        if (matches.size() == 1) {
+            // 姓名唯一时才预选。重名人员仍要求用户从候选中点选，避免派给同名但不同工号的师傅。
+            preview.put("workerId", matches.get(0).getWorkerId());
+            return;
+        }
+        if (matches.size() > 1) preview.put("workerSelectionHint", "有重名师傅，请在确认卡中按匹配分和在手工单核对后选择");
     }
 
     void validateImages(JsonNode form) {

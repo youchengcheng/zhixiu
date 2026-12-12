@@ -2,6 +2,7 @@ package com.ycc.zhixiucloud.service.concierge;
 
 import com.ycc.zhixiucloud.common.enums.OrderStatusEnum;
 import com.ycc.zhixiucloud.common.enums.WorkStatusEnum;
+import com.ycc.zhixiucloud.response.ConciergeResponse.Table;
 import com.ycc.zhixiucloud.service.concierge.ConciergeQueries.Kind;
 import com.ycc.zhixiucloud.service.concierge.ConciergeQueries.Query;
 import com.ycc.zhixiucloud.service.concierge.ConciergeToolModel.ModelFailure;
@@ -15,6 +16,7 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -44,6 +46,7 @@ final class ConciergeQueryIntent {
                     + "(?<listed>已完成|已经完成|待评价|已关闭|待接单|处理中|已暂停|已取消)的?"
                     + "(?:工单|检修单|报修单|维修单|订单)[。？?！!]?");
     private final ConciergeToolModel model;
+    private final ConciergeQueries queries;
 
     Decision decide(String content, Long pageId, String role, Query previous) {
         // 已明确的办理命令直接进入同一鉴权与执行链路，减少模型把肯定指令误判为查询的机会。
@@ -54,6 +57,10 @@ final class ConciergeQueryIntent {
 
         var preview = ConciergeOperationCommand.explicitPreview(content, pageId, role);
         if (preview != null) return new Decision(null, null, preview);
+
+        // 推荐师傅之后的口语追问直接复用上一轮工单和重新读取的候选，避免模型猜工单号或姓名。
+        var recommendation = recommendationFollowUp(content, role, previous);
+        if (recommendation != null) return recommendation;
 
         var list = simpleStatusList(content, role);
         if (list != null) return list;
@@ -67,6 +74,12 @@ final class ConciergeQueryIntent {
         if (previous != null) {
             context += "；上一条查询类型：" + previous.kind();
             if (singleOrder(previous)) context += "；上一条明确查询单张工单";
+            if (isRecommendation(previous)) {
+                var table = queries.execute(previous, 1);
+                String names = table.rows().stream().map(row -> row.cells().get(0)).toList().toString();
+                context += "；上一条推荐结果候选按优先级为" + names
+                        + "；当前操作可沿用该推荐工单，workerName 只能从这些姓名中选择";
+            }
             if (previous.kind() == Kind.WORKER_LOAD && previous.loadFilter() != null) {
                 LoadFilter load = previous.loadFilter();
                 context += "；上次负载模式：" + (load.noPending() ? LoadMode.NO_WORK
@@ -96,6 +109,68 @@ final class ConciergeQueryIntent {
     static boolean repairAdvice(String content) {
         return REPAIR_SYMPTOM.matcher(content).find() && REPAIR_ADVICE.matcher(content).find()
                 && !SITE_TASK.matcher(content).find();
+    }
+
+    private Decision recommendationFollowUp(String content, String role, Query previous) {
+        if (!"ADMIN".equals(role) || !isRecommendation(previous)) return null;
+        String text = content.replaceAll("\\s+", "");
+        // 只有明确表达“派给/选择/就第一个”时才把上一轮推荐变成办理，普通查询不会误触。
+        if (!text.matches(".*(?:派给|就选|选择|首选|第[一二三四五六七八九十0-9]+个).*")) return null;
+        Table table = queries.execute(previous, 1);
+        if (table.rows().isEmpty()) return null;
+        java.util.List<String> names = table.rows().stream().map(row -> row.cells().get(0)).toList();
+        String worker = recommendedWorker(text, names);
+        if (worker == null) return null;
+        // 使用命名构造方法填入完整的 13 个字段。工单仍通过 previous.orderId()
+        // 交给后端重新读取，worker 只来自上一轮已经授权的推荐结果。
+        var extension = ConciergeOperationCommand.ExtensionArguments.assignment(worker);
+        return new Decision(null, null, ConciergeOperationCommand.extended(
+                extension, content, previous.orderId()));
+    }
+
+    private static boolean isRecommendation(Query query) {
+        return query != null && query.kind() == Kind.ORDER_LOOKUP && query.orderId() != null
+                && query.detailFields() != null
+                && query.detailFields().contains(DetailField.RECOMMENDED_WORKERS);
+    }
+
+    private static String recommendedWorker(String text, java.util.List<String> names) {
+        Matcher ordinal = Pattern.compile("第([一二三四五六七八九十0-9]+)个").matcher(text);
+        if (ordinal.find()) {
+            int index = ordinal(ordinal.group(1));
+            return index > 0 && index <= names.size() ? names.get(index - 1) : null;
+        }
+        if (text.contains("首选")) return names.get(0);
+        Matcher named = Pattern.compile("(?:派给|就选|选择)([^，,。！？!]{1,40})").matcher(text);
+        if (!named.find()) return null;
+        String token = named.group(1).replaceFirst("^推荐(?:的)?", "").replaceFirst("师傅$", "").strip();
+        if (token.isBlank()) return null;
+        var matches = names.stream().filter(name -> name.equals(token)
+                || name.contains(token) || token.contains(name)).toList();
+        // 只接受唯一姓名。重名或称呼无法唯一对应时交给用户继续澄清。
+        return matches.size() == 1 ? matches.get(0) : null;
+    }
+
+    private static int ordinal(String value) {
+        return switch (value) {
+            case "一" -> 1;
+            case "二", "两" -> 2;
+            case "三" -> 3;
+            case "四" -> 4;
+            case "五" -> 5;
+            case "六" -> 6;
+            case "七" -> 7;
+            case "八" -> 8;
+            case "九" -> 9;
+            case "十" -> 10;
+            default -> {
+                try {
+                    yield Integer.parseInt(value);
+                } catch (NumberFormatException e) {
+                    yield -1;
+                }
+            }
+        };
     }
 
     private static Decision simpleStatusList(String content, String role) {
