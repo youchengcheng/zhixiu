@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowUp, ChatDotRound, Clock, Close, Plus } from '@element-plus/icons-vue'
+import { ArrowUp, ChatDotRound, Check, Clock, Close, CopyDocument, Plus } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import ConciergeOperationCard from './ConciergeOperationCard.vue'
 import {
@@ -50,6 +50,8 @@ let suppressLauncherClick = false
 let abort = null
 let activeRun = null
 let disposed = false
+let copyFeedbackTimer = null
+const copiedKey = ref('')
 
 const title = computed(() => sessions.value.find(item => item.id === selected.value)?.title || '新对话')
 const maximumDrawerWidth = computed(() => Math.max(minimumDrawerWidth, viewportWidth.value - 24))
@@ -111,6 +113,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   disposed = true
+  if (copyFeedbackTimer) window.clearTimeout(copyFeedbackTimer)
   activeRun = null
   abort?.()
   window.removeEventListener('resize', syncViewport)
@@ -254,6 +257,50 @@ async function show() {
   if (await loadSessions() && !selected.value && !busy.value && sessions.value.length) {
     await choose(sessions.value[0].id)
   }
+}
+
+/**
+ * 复制一条消息原文，并在按钮下显示短暂的成功反馈。
+ *
+ * Clipboard API 在非安全来源或浏览器权限受限时可能不可用，因此保留
+ * 临时 textarea + execCommand 的兼容路径。复制失败时提示用户手动选择。
+ */
+async function copyMessage(value, key) {
+  const text = String(value || '')
+  if (!text.trim()) return
+  let copied = false
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      copied = true
+    } catch {
+      // 继续尝试兼容方案。
+    }
+  }
+  if (!copied) {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    textarea.style.pointerEvents = 'none'
+    document.body.appendChild(textarea)
+    try {
+      textarea.select()
+      copied = document.execCommand('copy')
+    } finally {
+      textarea.remove()
+    }
+  }
+  if (!copied) {
+    issue.value = '复制失败，请选中文字后手动复制'
+    return
+  }
+  copiedKey.value = key
+  if (copyFeedbackTimer) window.clearTimeout(copyFeedbackTimer)
+  copyFeedbackTimer = window.setTimeout(() => {
+    copiedKey.value = ''
+  }, 1600)
 }
 
 async function choose(id) {
@@ -552,9 +599,25 @@ function onComposerKey(event) {
           <button v-if="moreMessages" type="button" class="concierge-link concierge-earlier"
             :disabled="messageLoading || busy" @click="loadOlder">加载更早消息</button>
           <article v-for="turn in messages" :key="turn.requestId" class="concierge-turn">
-            <p class="concierge-question">{{ turn.content }}</p>
+            <div class="concierge-question-row">
+              <p class="concierge-question">{{ turn.content }}</p>
+              <div class="concierge-message-actions">
+                <button type="button" class="concierge-copy"
+                  :aria-label="copiedKey === `${turn.requestId}:question` ? '问题已复制' : '复制问题'"
+                  @click="copyMessage(turn.content, `${turn.requestId}:question`)">
+                  <el-icon><Check v-if="copiedKey === `${turn.requestId}:question`" /><CopyDocument v-else /></el-icon>
+                </button>
+              </div>
+            </div>
             <div class="concierge-answer">
               <MarkdownView v-if="turn.answer" :content="turn.answer" />
+              <div v-if="turn.answer" class="concierge-message-actions">
+                <button type="button" class="concierge-copy"
+                  :aria-label="copiedKey === `${turn.requestId}:answer` ? '回复已复制' : '复制回复'"
+                  @click="copyMessage(turn.answer, `${turn.requestId}:answer`)">
+                  <el-icon><Check v-if="copiedKey === `${turn.requestId}:answer`" /><CopyDocument v-else /></el-icon>
+                </button>
+              </div>
               <p v-if="turn.state === 'PENDING' && !turn.answer" class="concierge-muted" role="status">
                 {{ busy ? '正在查询…' : '这轮回复尚未完成' }}
               </p>
@@ -758,7 +821,11 @@ function onComposerKey(event) {
 .concierge-history small, .concierge-muted { color: var(--color-text-2); }
 .concierge-muted { margin: 6px 0; font-size: .875rem; }
 .concierge-turn { display: grid; gap: 9px; margin: 0 0 18px; }
-.concierge-question { justify-self: end; max-width: 86%; margin: 0; padding: 8px 11px; border-radius: var(--radius-lg); background: var(--color-ai-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.concierge-question-row { justify-self: end; display: grid; justify-items: end; gap: 4px; max-width: 86%; }
+.concierge-question { max-width: 100%; margin: 0; padding: 8px 11px; border-radius: var(--radius-lg); background: var(--color-ai-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.concierge-message-actions { display: flex; align-items: center; min-height: 28px; }
+.concierge-copy { display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-2); font: inherit; cursor: pointer; }
+.concierge-copy:hover:not(:disabled) { background: var(--color-bg-hover); color: var(--color-text-1); }
 .concierge-answer { min-width: 0; overflow-wrap: anywhere; }
 .concierge-targets { list-style: none; margin: 0; padding: 0; }
 .concierge-targets li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.5rem 0; }

@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import BrandLogo from './BrandLogo.vue'
 import MarkdownView from './MarkdownView.vue'
 import { formatTime } from '@/utils/format'
 
@@ -18,14 +19,17 @@ const props = defineProps({
 
 const isUser = computed(() => props.sender === 'USER')
 const who = computed(() => (isUser.value ? props.name || '我' : '智能助手'))
-// 头像用单字，比默认人像图标更贴近真实对话
-const initial = computed(() => (isUser.value ? who.value.slice(-1) : '智'))
+// 用户头像使用姓名末字，AI 头像复用站点统一的智修云品牌图标。
+const initial = computed(() => (isUser.value ? who.value.slice(-1) : ''))
 const timeText = computed(() => (props.time ? formatTime(props.time, '') : ''))
 </script>
 
 <template>
   <div class="chat-bubble" :class="isUser ? 'is-user' : 'is-ai'">
-    <span class="chat-bubble__avatar" aria-hidden="true">{{ initial }}</span>
+    <span v-if="isUser" class="chat-bubble__avatar" aria-hidden="true">{{ initial }}</span>
+    <span v-else class="chat-bubble__avatar chat-bubble__avatar--brand" aria-hidden="true">
+      <BrandLogo symbol-only />
+    </span>
 
     <div class="chat-bubble__main">
       <div class="chat-bubble__meta">
@@ -81,6 +85,16 @@ const timeText = computed(() => (props.time ? formatTime(props.time, '') : ''))
   background: var(--color-ai-soft);
   border: 1px solid var(--color-ai-border);
   color: var(--color-ai-strong);
+}
+
+.chat-bubble__avatar--brand {
+  --brand-logo-size: 32px;
+  background: transparent;
+  border: 0;
+}
+
+.chat-bubble__avatar--brand :deep(.brand-logo) {
+  --brand-logo-size: 32px;
 }
 
 .is-user .chat-bubble__avatar {

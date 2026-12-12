@@ -14,6 +14,7 @@ import java from 'highlight.js/lib/languages/java'
 import xml from 'highlight.js/lib/languages/xml'
 import yaml from 'highlight.js/lib/languages/yaml'
 import plaintext from 'highlight.js/lib/languages/plaintext'
+import python from 'highlight.js/lib/languages/python'
 
 // 高亮主题用库自带样式表（含固定色值，属于第三方资源，不占用组件样式块）
 import 'highlight.js/styles/github.css'
@@ -29,6 +30,7 @@ hljs.registerLanguage('xml', xml)
 hljs.registerLanguage('html', xml)
 hljs.registerLanguage('yaml', yaml)
 hljs.registerLanguage('plaintext', plaintext)
+hljs.registerLanguage('python', python)
 
 /**
  * HTML 转义：把原始 HTML 当成纯文本输出。
@@ -58,7 +60,8 @@ marked.use({
         .trim()
         .split(/\s+/)[0]
         .toLowerCase()
-      const raw = token.code ?? ''
+      // Marked 12 以后代码块 token 的正文字段是 text；兼容字段 code 仅用于旧版本。
+      const raw = token.text ?? token.code ?? ''
       const body =
         lang && hljs.getLanguage(lang)
           ? hljs.highlight(raw, { language: lang, ignoreIllegals: true }).value
