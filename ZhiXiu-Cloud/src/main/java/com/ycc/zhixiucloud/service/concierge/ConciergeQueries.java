@@ -27,6 +27,7 @@ import com.ycc.zhixiucloud.service.NotificationInboxService;
 import com.ycc.zhixiucloud.service.WorkOrderLogService;
 import com.ycc.zhixiucloud.service.WorkOrderService;
 import com.ycc.zhixiucloud.service.concierge.ConciergeQueryIntent.DetailField;
+import com.ycc.zhixiucloud.service.concierge.ConciergeQueryIntent.DomainFilter;
 import com.ycc.zhixiucloud.service.concierge.ConciergeQueryIntent.LoadFilter;
 import com.ycc.zhixiucloud.service.concierge.ConciergeQueryIntent.Milestone;
 import com.ycc.zhixiucloud.service.concierge.ConciergeQueryIntent.OrderFilter;
@@ -128,9 +129,9 @@ public class ConciergeQueries {
             }
             case PENDING_WORKERS -> pendingWorkers(page);
             case WORK_STATUS -> workStatus(page);
-            case NOTIFICATIONS -> notificationTable(role, page, "UNREAD".equals(query.status()));
-            case ANNOUNCEMENTS -> announcementTable(role, page);
-            case PROPERTIES, FEEDBACK, EVALUATIONS, STATISTICS -> extended.execute(query, role, page);
+            case NOTIFICATIONS, ANNOUNCEMENTS, WORK_ORDER_LOGS, WORKERS, USERS, PROPERTIES, CATEGORIES,
+                 FEEDBACK, EVALUATIONS, SLA_CONFIGS, STATISTICS, OPERATION_LOGS, KNOWLEDGE ->
+                    extended.execute(query, role, page);
             case QUERY_CONTEXT, UNSUPPORTED -> throw BizException.of(ResultCode.PARAM_ERROR);
         };
     }
@@ -428,14 +429,20 @@ public class ConciergeQueries {
 
     public enum Kind {
         ORDERS, ORDER_DETAIL, TODOS, PENDING_WORKERS, WORK_STATUS, NOTIFICATIONS, ANNOUNCEMENTS,
-        ORDER_REPORT, WORKER_LOAD, ORDER_LOOKUP, PROPERTIES, FEEDBACK, EVALUATIONS, STATISTICS, QUERY_CONTEXT, UNSUPPORTED
+        ORDER_REPORT, WORKER_LOAD, ORDER_LOOKUP, WORK_ORDER_LOGS, WORKERS, USERS, PROPERTIES, CATEGORIES,
+        FEEDBACK, EVALUATIONS, SLA_CONFIGS, STATISTICS, OPERATION_LOGS, KNOWLEDGE, QUERY_CONTEXT, UNSUPPORTED
     }
 
     public record Query(Kind kind, Long orderId, String keyword, String status, OrderFilter orderFilter,
-                        LoadFilter loadFilter, List<DetailField> detailFields) {
+                        LoadFilter loadFilter, List<DetailField> detailFields, DomainFilter domainFilter) {
+
+        Query(Kind kind, Long orderId, String keyword, String status, OrderFilter orderFilter, LoadFilter loadFilter,
+              List<DetailField> detailFields) {
+            this(kind, orderId, keyword, status, orderFilter, loadFilter, detailFields, null);
+        }
 
         Query(Kind kind, Long orderId, String keyword, String status, OrderFilter orderFilter, LoadFilter loadFilter) {
-            this(kind, orderId, keyword, status, orderFilter, loadFilter, null);
+            this(kind, orderId, keyword, status, orderFilter, loadFilter, null, null);
         }
 
         Query(Kind kind, Long orderId, String keyword, String status) {

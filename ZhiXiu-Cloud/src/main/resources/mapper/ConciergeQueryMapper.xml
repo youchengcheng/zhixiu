@@ -108,4 +108,81 @@
         GROUP BY mw.work_status
         ORDER BY mw.work_status
     </select>
+    <!-- 工单日志先与工单表关联，再按当前账号对工单的归属范围过滤，避免仅凭日志 ID 越权。 -->
+    <sql id="orderLogFilters">
+        WHERE wol.deleted = 0
+          AND wo.deleted = 0
+        <if test="scope.ownerId != null">AND wo.owner_id = #{scope.ownerId}</if>
+        <if test="scope.workerId != null">
+            AND (wo.accepted_worker_id = #{scope.workerId} OR wo.assigned_worker_id = #{scope.workerId})
+        </if>
+        <if test="scope.orderNo != null">AND wo.order_no LIKE CONCAT('%', #{scope.orderNo}, '%')</if>
+        <if test="scope.action != null">AND wol.to_status = #{scope.action}</if>
+        <if test="scope.keyword != null">
+            AND (wo.order_no LIKE CONCAT('%', #{scope.keyword}, '%')
+                 OR wol.action LIKE CONCAT('%', #{scope.keyword}, '%')
+                 OR wol.remark LIKE CONCAT('%', #{scope.keyword}, '%')
+                 OR wol.operator_type LIKE CONCAT('%', #{scope.keyword}, '%')
+                 OR u.real_name LIKE CONCAT('%', #{scope.keyword}, '%'))
+        </if>
+        <if test="scope.from != null">AND wol.create_time &gt;= #{scope.from}</if>
+        <if test="scope.to != null">AND wol.create_time &lt; #{scope.to}</if>
+    </sql>
+
+    <select id="orderLogTotal" resultType="long">
+        SELECT COUNT(*)
+        FROM work_order_log wol
+        JOIN work_order wo ON wo.id = wol.order_id
+        LEFT JOIN `user` u ON u.id = wol.operator_id AND u.deleted = 0
+        <include refid="orderLogFilters"/>
+    </select>
+
+    <select id="orderLogRows" resultType="com.ycc.zhixiucloud.mapper.ConciergeQueryMapper$OrderLogRow">
+        SELECT wol.id, wo.id AS order_id, wo.order_no, wol.action, wol.operator_type, u.real_name AS operator_name,
+               wol.from_status, wol.to_status, wol.remark, wol.create_time AS activity_time
+        FROM work_order_log wol
+        JOIN work_order wo ON wo.id = wol.order_id
+        LEFT JOIN `user` u ON u.id = wol.operator_id AND u.deleted = 0
+        <include refid="orderLogFilters"/>
+        ORDER BY wol.create_time DESC, wol.id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="orderLogGroupCount" resultType="long">
+        SELECT COUNT(*) FROM (
+            SELECT
+            <choose>
+                <when test="scope.groupBy == 'STATUS'">COALESCE(wol.to_status, 'UNKNOWN')</when>
+                <when test="scope.groupBy == 'TYPE'">COALESCE(wol.action, 'UNKNOWN')</when>
+                <when test="scope.groupBy == 'ROLE'">COALESCE(wol.operator_type, 'UNKNOWN')</when>
+                <when test="scope.groupBy == 'DAY'">DATE_FORMAT(wol.create_time, '%Y-%m-%d')</when>
+                <otherwise>COALESCE(wol.to_status, 'UNKNOWN')</otherwise>
+            </choose>
+            AS group_key
+            FROM work_order_log wol
+            JOIN work_order wo ON wo.id = wol.order_id
+            LEFT JOIN `user` u ON u.id = wol.operator_id AND u.deleted = 0
+            <include refid="orderLogFilters"/>
+            GROUP BY group_key
+        ) grouped
+    </select>
+
+    <select id="orderLogGroups" resultType="com.ycc.zhixiucloud.mapper.ConciergeQueryMapper$OrderLogGroup">
+        SELECT
+        <choose>
+            <when test="scope.groupBy == 'STATUS'">COALESCE(wol.to_status, 'UNKNOWN')</when>
+            <when test="scope.groupBy == 'TYPE'">COALESCE(wol.action, 'UNKNOWN')</when>
+            <when test="scope.groupBy == 'ROLE'">COALESCE(wol.operator_type, 'UNKNOWN')</when>
+            <when test="scope.groupBy == 'DAY'">DATE_FORMAT(wol.create_time, '%Y-%m-%d')</when>
+            <otherwise>COALESCE(wol.to_status, 'UNKNOWN')</otherwise>
+        </choose>
+        AS group_key, COUNT(*) AS total
+        FROM work_order_log wol
+        JOIN work_order wo ON wo.id = wol.order_id
+        LEFT JOIN `user` u ON u.id = wol.operator_id AND u.deleted = 0
+        <include refid="orderLogFilters"/>
+        GROUP BY group_key
+        ORDER BY total DESC, group_key ASC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
 </mapper>

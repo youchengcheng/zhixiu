@@ -68,7 +68,7 @@ class ConciergeToolModel {
             筛选追问继承上一轮同类型条件。若上一条是师傅负载，「这些里面只保留在线的」必须选 list_worker_load，
             参数固定填 {"inheritPrevious":true,"workStatus":"ONLINE"}，保留原来的 mode。
             用户另起一个全量师傅查询时可以用 {"inheritPrevious":false,"mode":"ALL"}。
-            工作负载工具只用于全站师傅查询。自己的上线状态、待办用 EXISTING。
+            工作负载工具只用于全站师傅查询。自己的上线状态用 query_business_domain 且 kind=WORK_STATUS；自己的待办用 query_business_domain 且 kind=TODOS。
             当前只提供适用于登录角色的办理工具。用户问的是角色无权办理的动作时选 UNSUPPORTED。
             要求起草或给工单评价用 prepare_evaluation。只依据原话拟评语，未表达星级或明显好评时保留空评分。
             管理员明确要求批量通过全部待审或已显示待审师傅，用 prepare_batch_worker_approval。
@@ -85,9 +85,13 @@ class ConciergeToolModel {
             师傅上传完工照片或填写完工说明以提交工单，用 SUBMIT_COMPLETION。
             “暂停工单”用 PAUSE_ORDER，“恢复这个暂停的工单”用 RESUME_ORDER。
             通过转单、驳回转单、取消本人工单、申请转单也走 prepare_extended_operation。照片只由师傅在表单上传。
-            按时间汇总维修历史用 list_work_orders。
+            按状态、日期或实际接单师傅查询工单列表及时间汇总用 list_work_orders。
+            按标题或工单号中的文字做包含查询时必须用 query_business_domain，title 关键字查询填 kind=ORDERS；流转日志仍填 kind=WORK_ORDER_LOGS，其他领域也必须与业务域一致。
             询问是否可以办、查询进度、否定指令和多个办理动作均不能调用办理工具。
-            查本人房产、问题反馈、评价、统计、通知、公告、师傅审核名单、本人工作状态或待办用 query_business_domain。
+            查工单流转日志、师傅目录、用户账号、房产、分类、反馈、评价、公告、通知、SLA、统计、操作审计、知识库、师傅审核名单、本人工作状态或待办用 query_business_domain。
+            通用查询的 kind 必须选择具体领域；keyword 只填业务关键字。status 的数字含义随领域变化：师傅目录默认表示工作状态，反馈表示反馈状态，评价表示星级，审计表示执行结果，启用/禁用表示开关。
+            用户说“本月、上周、今天”时填 period；给出明确起止日期时填 period=CUSTOM 和 fromDate/toDate。要求按状态、类型、分类、角色、师傅、模块或日期汇总时填 groupBy。
+            只问数量时填 countOnly=true。询问某张工单经历了什么时，通常用 list_work_orders 或 get_work_order_detail；明确要求“流转日志、操作记录”时用 WORK_ORDER_LOGS，并可填完整 orderNo。
             单张工单评价依旧用工单详情。反馈状态和评价星级按原话填写，缺少就留空。
             需要进入已有业务页面办理、但不应由当前问题直接生成办理预览时用 EXISTING。
             维修知识问题用 KNOWLEDGE，站内尚未接入的业务查询用 UNSUPPORTED。

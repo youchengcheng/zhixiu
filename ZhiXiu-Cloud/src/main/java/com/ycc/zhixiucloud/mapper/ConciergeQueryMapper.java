@@ -25,6 +25,16 @@ public interface ConciergeQueryMapper {
 
     List<LoadCount> loadCounts(@Param("scope") LoadScope scope);
 
+    long orderLogTotal(@Param("scope") OrderLogScope scope);
+
+    List<OrderLogRow> orderLogRows(@Param("scope") OrderLogScope scope, @Param("limit") int limit,
+                                   @Param("offset") long offset);
+
+    long orderLogGroupCount(@Param("scope") OrderLogScope scope);
+
+    List<OrderLogGroup> orderLogGroups(@Param("scope") OrderLogScope scope, @Param("limit") int limit,
+                                       @Param("offset") long offset);
+
     record OrderScope(Long ownerId, Long workerId, boolean mine, Long orderId, String orderNo, String workerName,
                       List<String> statuses, String dateField, LocalDateTime from, LocalDateTime to) {}
 
@@ -40,4 +50,12 @@ public interface ConciergeQueryMapper {
     record LoadRow(String workName, String workerNo, int workStatus, int currentLoad, long pending) {}
 
     record LoadCount(int workStatus, long total) {}
+
+    record OrderLogScope(Long ownerId, Long workerId, String orderNo, String action, String keyword,
+                         LocalDateTime from, LocalDateTime to, String groupBy) {}
+
+    record OrderLogRow(Long id, Long orderId, String orderNo, String action, String operatorType, String operatorName,
+                       String fromStatus, String toStatus, String remark, LocalDateTime activityTime) {}
+
+    record OrderLogGroup(String groupKey, long total) {}
 }

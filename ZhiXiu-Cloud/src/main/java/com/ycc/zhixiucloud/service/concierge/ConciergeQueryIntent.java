@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -183,8 +184,11 @@ final class ConciergeQueryIntent {
     }
 
     private static Query domain(DomainArgs args) {
-        List<Kind> domains = List.of(Kind.PROPERTIES, Kind.FEEDBACK, Kind.EVALUATIONS, Kind.STATISTICS,
-                Kind.NOTIFICATIONS, Kind.ANNOUNCEMENTS, Kind.PENDING_WORKERS, Kind.WORK_STATUS, Kind.TODOS);
+        // 通用域工具也使用白名单校验。模型只能选择目录中登记的 Kind，不能借参数拼接查询。
+        List<Kind> domains = List.of(Kind.ORDERS, Kind.WORK_ORDER_LOGS, Kind.WORKERS, Kind.USERS, Kind.PROPERTIES,
+                Kind.CATEGORIES, Kind.FEEDBACK, Kind.EVALUATIONS, Kind.ANNOUNCEMENTS, Kind.NOTIFICATIONS,
+                Kind.SLA_CONFIGS, Kind.STATISTICS, Kind.OPERATION_LOGS, Kind.KNOWLEDGE,
+                Kind.PENDING_WORKERS, Kind.WORK_STATUS, Kind.TODOS);
         if (args.kind() == null || !domains.contains(args.kind())) {
             throw BizException.of(ResultCode.PARAM_ERROR, "未登记的查询领域");
         }
@@ -201,13 +205,78 @@ final class ConciergeQueryIntent {
         if (Boolean.TRUE.equals(args.unreadOnly()) && args.kind() != Kind.NOTIFICATIONS) {
             throw BizException.of(ResultCode.PARAM_ERROR, "未读条件只适用于通知");
         }
-        String status = args.kind() == Kind.NOTIFICATIONS && Boolean.TRUE.equals(args.unreadOnly()) ? "UNREAD"
-                : args.kind() == Kind.FEEDBACK ? Objects.toString(args.feedbackStatus(), null)
-                : args.kind() == Kind.EVALUATIONS ? Objects.toString(args.score(), null) : null;
-        return new Query(args.kind(), null, args.keyword(), status);
+
+        String status = normalizedStatus(args);
+        GroupBy group = args.groupBy() == null ? GroupBy.NONE : args.groupBy();
+        // 每个业务域只开放与该表字段口径一致的聚合方式，避免 model 选择不存在的关联。
+        if (!allowedGroups(args.kind()).contains(group)) {
+            throw BizException.of(ResultCode.PARAM_ERROR, "该业务域不支持所选分组");
+        }
+        Period range = domainPeriod(args.period(), args.fromDate(), args.toDate());
+        String orderNo = normalizeOrderNo(args.orderNo());
+        // 关联工单号仅用于工单日志，其他域传入时明确拒绝，防止无意义关联扩大数据范围。
+        if (orderNo != null && args.kind() != Kind.WORK_ORDER_LOGS) {
+            throw BizException.of(ResultCode.PARAM_ERROR, "关联工单号只适用于工单日志");
+        }
+        return new Query(args.kind(), null, strip(args.keyword()), status, null, null, null,
+                new DomainFilter(range, group, Boolean.TRUE.equals(args.countOnly()), orderNo));
     }
 
-    private record DomainArgs(Kind kind, String keyword, Integer feedbackStatus, Integer score, Boolean unreadOnly) {}
+    private static String normalizedStatus(DomainArgs args) {
+        // 兼容旧工具参数，同时允许新工具用一个 status 字段表达各域状态。
+        String status = strip(args.status());
+        if (args.kind() == Kind.NOTIFICATIONS && Boolean.TRUE.equals(args.unreadOnly())) status = "UNREAD";
+        if (args.kind() == Kind.FEEDBACK && args.feedbackStatus() != null) {
+            status = Objects.toString(args.feedbackStatus(), null);
+        }
+        if (args.kind() == Kind.EVALUATIONS && args.score() != null) {
+            status = Objects.toString(args.score(), null);
+        }
+        if (status != null && status.length() > 32) {
+            throw BizException.of(ResultCode.PARAM_ERROR, "查询状态过长");
+        }
+        return status;
+    }
+
+    private static String strip(String text) {
+        // 空白值等价于未提供条件，避免生成 LIKE '%%' 之类的无意义筛选。
+        return text == null || text.isBlank() ? null : text.strip();
+    }
+
+    private static String normalizeOrderNo(String value) {
+        String orderNo = strip(value);
+        if (orderNo == null) return null;
+        orderNo = orderNo.toUpperCase(Locale.ROOT);
+        if (!ORDER_NO.matcher(orderNo).matches()) {
+            throw BizException.of(ResultCode.PARAM_ERROR, "关联工单号格式不合法");
+        }
+        return orderNo;
+    }
+
+    private static Set<GroupBy> allowedGroups(Kind kind) {
+        return switch (kind) {
+            case ORDERS -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.DAY);
+            case WORK_ORDER_LOGS -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.TYPE, GroupBy.ROLE, GroupBy.DAY);
+            case WORKERS -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.TYPE, GroupBy.DAY);
+            case USERS -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.ROLE, GroupBy.DAY);
+            case PROPERTIES -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.DAY);
+            case CATEGORIES -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.TYPE);
+            case FEEDBACK -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.TYPE, GroupBy.ROLE, GroupBy.DAY);
+            case EVALUATIONS -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.WORKER, GroupBy.DAY);
+            case ANNOUNCEMENTS -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.TYPE, GroupBy.ROLE, GroupBy.DAY);
+            case NOTIFICATIONS -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.DAY);
+            case SLA_CONFIGS -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.CATEGORY);
+            case STATISTICS -> Set.of(GroupBy.NONE);
+            case OPERATION_LOGS -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.ROLE, GroupBy.MODULE, GroupBy.DAY);
+            case KNOWLEDGE -> Set.of(GroupBy.NONE, GroupBy.STATUS, GroupBy.CATEGORY, GroupBy.DAY);
+            case PENDING_WORKERS, WORK_STATUS, TODOS -> Set.of(GroupBy.NONE);
+            default -> Set.of(GroupBy.NONE);
+        };
+    }
+
+    private record DomainArgs(Kind kind, String keyword, String status, Integer feedbackStatus, Integer score,
+                              Boolean unreadOnly, PeriodChoice period, String fromDate, String toDate,
+                              GroupBy groupBy, Boolean countOnly, String orderNo) {}
 
     private static Query orderList(OrderArgs args, Query previous) {
         OrderFilter old = null;
@@ -296,17 +365,22 @@ final class ConciergeQueryIntent {
      * 用于复用已验证的 Mapper 查询；模型无法直接填写这个对象。</p>
      */
     private static Block block(int index, Query query) {
+        boolean aggregated = query.domainFilter() != null
+                && (query.domainFilter().groupBy() != GroupBy.NONE || query.domainFilter().countOnly());
         String primary = switch (query.kind()) {
             case ORDER_REPORT -> query.orderFilter() != null && query.orderFilter().grouped() ? "total" : "activityTime";
             case WORKER_LOAD -> "currentLoad";
-            case NOTIFICATIONS, FEEDBACK, EVALUATIONS -> "createTime";
-            case ANNOUNCEMENTS -> "publishTime";
+            case NOTIFICATIONS, FEEDBACK, EVALUATIONS, OPERATION_LOGS -> aggregated ? "count" : "createTime";
+            case ANNOUNCEMENTS -> aggregated ? "count" : "publishTime";
+            case WORK_ORDER_LOGS -> aggregated ? "count" : "activityTime";
             case ORDERS, ORDER_LOOKUP, ORDER_DETAIL -> "activityTime";
-            case PROPERTIES, STATISTICS, TODOS, WORK_STATUS, PENDING_WORKERS -> "id";
+            case PROPERTIES, CATEGORIES, SLA_CONFIGS, KNOWLEDGE, STATISTICS, TODOS, WORK_STATUS,
+                 PENDING_WORKERS, WORKERS, USERS -> aggregated ? "count" : "id";
             case QUERY_CONTEXT, UNSUPPORTED -> throw BizException.of(ResultCode.PARAM_ERROR, "不可执行的查询类型");
         };
         String capability = ConciergeCapabilityCatalog.capabilityFor(query.kind());
         String domain = ConciergeCapabilityCatalog.domainFor(query.kind());
+        // count 和 groupBy 只是目录内公开字段，执行器仍用固定 Java 分支选择真实数据库列。
         return Block.of("block-" + (index + 1), capability, domain, filters(query),
                 primary, !List.of("id").contains(primary), query);
     }
@@ -325,8 +399,6 @@ final class ConciergeQueryIntent {
                     add(result, "dateFrom", Operator.RANGE_START, filter.period() == null ? null : filter.period().from());
                     add(result, "dateTo", Operator.RANGE_END, filter.period() == null ? null : filter.period().to().minusDays(1));
                     add(result, "workerName", Operator.CONTAINS, filter.workerName());
-                    // 布尔筛选只在 true 时写入；缺省天然表示 false，避免低权限角色计划中出现
-                    // 仅管理员可见的 groupByWorker=false，也不会生成无意义的筛选条件。
                     if (filter.mine()) add(result, "mine", Operator.FLAG, true);
                     if (filter.grouped()) add(result, "groupByWorker", Operator.FLAG, true);
                 }
@@ -344,16 +416,33 @@ final class ConciergeQueryIntent {
                 }
             }
             case NOTIFICATIONS -> {
-                // 未读筛选只在用户明确要求未读时记录；全部通知无需附加 false 条件。
                 if ("UNREAD".equals(query.status())) add(result, "unreadOnly", Operator.FLAG, true);
             }
-            case FEEDBACK -> add(result, "feedbackStatus", Operator.EQ, query.status());
+            case FEEDBACK -> {
+                add(result, "feedbackStatus", Operator.EQ, query.status());
+                add(result, "keyword", Operator.CONTAINS, query.keyword());
+            }
             case EVALUATIONS -> add(result, "score", Operator.EQ, query.status());
-            case PROPERTIES -> add(result, "keyword", Operator.CONTAINS, query.keyword());
-            case ANNOUNCEMENTS, STATISTICS, TODOS, WORK_STATUS, PENDING_WORKERS -> {
-                // 这些域在当前版本按角色范围返回固定摘要，没有额外模型筛选参数。
+            case PROPERTIES, WORKERS, USERS, CATEGORIES, ANNOUNCEMENTS, SLA_CONFIGS, OPERATION_LOGS, KNOWLEDGE -> {
+                add(result, "keyword", Operator.CONTAINS, query.keyword());
+                add(result, "status", Operator.EQ, query.status());
+            }
+            case WORK_ORDER_LOGS -> {
+                add(result, "orderNo", Operator.CONTAINS, query.domainFilter() == null ? null : query.domainFilter().orderNo());
+                add(result, "status", Operator.EQ, query.status());
+                add(result, "keyword", Operator.CONTAINS, query.keyword());
+            }
+            case STATISTICS, TODOS, WORK_STATUS, PENDING_WORKERS -> {
+                // 这些域的数据范围固定按角色计算，额外条件只保留在可执行对象中。
             }
             case QUERY_CONTEXT, UNSUPPORTED -> throw BizException.of(ResultCode.PARAM_ERROR, "不可执行的查询类型");
+        }
+        if (query.domainFilter() != null) {
+            DomainFilter filter = query.domainFilter();
+            add(result, "dateFrom", Operator.RANGE_START, filter.period() == null ? null : filter.period().from());
+            add(result, "dateTo", Operator.RANGE_END, filter.period() == null ? null : filter.period().to().minusDays(1));
+            if (filter.groupBy() != GroupBy.NONE) add(result, "groupBy", Operator.EQ, filter.groupBy().name());
+            if (filter.countOnly()) add(result, "countOnly", Operator.FLAG, true);
         }
         return result;
     }
@@ -369,14 +458,24 @@ final class ConciergeQueryIntent {
     }
 
     private static Period period(OrderArgs args) {
+        if (args.period() == null) throw new ModelFailure();
+        return period(args.period(), args.fromDate(), args.toDate());
+    }
+
+    private static Period domainPeriod(PeriodChoice choice, String fromDate, String toDate) {
+        // 通用域没有时间条件时按全量处理；显式相对时间与自定义日期执行同一套上海时区换算。
+        return period(choice == null ? PeriodChoice.ALL : choice, fromDate, toDate);
+    }
+
+    private static Period period(PeriodChoice choice, String fromDate, String toDate) {
         // 相对时间以业务时区换算。本周和本月的终点分别是下周一和下月第一天。
         LocalDate today = LocalDate.now(BUSINESS_ZONE);
         LocalDate week = today.with(DayOfWeek.MONDAY);
         LocalDate month = today.withDayOfMonth(1);
-        if (args.period() != PeriodChoice.CUSTOM && (args.fromDate() != null || args.toDate() != null)) {
+        if (choice != PeriodChoice.CUSTOM && (fromDate != null || toDate != null)) {
             throw new ModelFailure();
         }
-        return switch (args.period()) {
+        return switch (choice) {
             case ALL -> null;
             case TODAY -> new Period(today, today.plusDays(1));
             case YESTERDAY -> new Period(today.minusDays(1), today);
@@ -385,7 +484,7 @@ final class ConciergeQueryIntent {
             case THIS_MONTH -> new Period(month, month.plusMonths(1));
             case LAST_MONTH -> new Period(month.minusMonths(1), month);
             case LAST_7_DAYS -> new Period(today.minusDays(6), today.plusDays(1));
-            case CUSTOM -> customPeriod(args.fromDate(), args.toDate());
+            case CUSTOM -> customPeriod(fromDate, toDate);
         };
     }
 
@@ -409,6 +508,8 @@ final class ConciergeQueryIntent {
     enum PeriodChoice { ALL, TODAY, YESTERDAY, THIS_WEEK, LAST_WEEK, THIS_MONTH, LAST_MONTH, LAST_7_DAYS, CUSTOM }
 
     enum LoadMode { ALL, ZERO_LOAD, NO_WORK }
+
+    enum GroupBy { NONE, STATUS, TYPE, CATEGORY, ROLE, WORKER, MODULE, DAY }
 
     enum WorkStatus {
         ALL(null), ONLINE(WorkStatusEnum.ONLINE), OFFLINE(WorkStatusEnum.OFFLINE), BUSY(WorkStatusEnum.BUSY);
@@ -470,6 +571,8 @@ final class ConciergeQueryIntent {
     record RouteArgs(Route route) {}
 
     record OrderFilter(Milestone milestone, Period period, boolean grouped, boolean mine, String workerName) {}
+
+    record DomainFilter(Period period, GroupBy groupBy, boolean countOnly, String orderNo) {}
 
     record LoadFilter(boolean zeroLoad, boolean noPending, WorkStatusEnum workStatus) {}
 

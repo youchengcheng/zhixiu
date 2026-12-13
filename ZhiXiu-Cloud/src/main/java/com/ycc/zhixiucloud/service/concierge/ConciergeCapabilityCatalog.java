@@ -70,11 +70,19 @@ public class ConciergeCapabilityCatalog {
              "inheritPrevious":{"type":"boolean"}}
             """;
     private static final String DOMAIN_PROPERTIES = """
-            {"kind":{"type":"string","enum":["PROPERTIES","FEEDBACK","EVALUATIONS","STATISTICS","NOTIFICATIONS","ANNOUNCEMENTS","PENDING_WORKERS","WORK_STATUS","TODOS"]},
-             "keyword":{"type":"string","description":"仅房产地址原话关键字"},
-             "feedbackStatus":{"type":"integer","minimum":0,"maximum":3},
-             "score":{"type":"integer","minimum":1,"maximum":5},
-             "unreadOnly":{"type":"boolean"}}
+            {"kind":{"type":"string","enum":["ORDERS","WORK_ORDER_LOGS","WORKERS","USERS","PROPERTIES","CATEGORIES","FEEDBACK","EVALUATIONS","ANNOUNCEMENTS","NOTIFICATIONS","SLA_CONFIGS","STATISTICS","OPERATION_LOGS","KNOWLEDGE","PENDING_WORKERS","WORK_STATUS","TODOS"]},
+             "keyword":{"type":"string","description":"按当前业务域登记的可搜索字段匹配，不填写内部数据库列名"},
+             "status":{"type":"string","description":"域内状态。工作状态/审核状态使用数字码，工单日志使用流转后状态，其他使用页面状态值"},
+             "feedbackStatus":{"type":"integer","minimum":0,"maximum":3,"description":"兼容反馈状态参数"},
+             "score":{"type":"integer","minimum":1,"maximum":5,"description":"兼容评价星级参数"},
+             "unreadOnly":{"type":"boolean","description":"仅通知域可用"},
+             "period":{"type":"string","enum":["ALL","TODAY","YESTERDAY","THIS_WEEK","LAST_WEEK","THIS_MONTH","LAST_MONTH","LAST_7_DAYS","CUSTOM"]},
+             "fromDate":{"type":"string","description":"自定义起日，YYYY-MM-DD"},
+             "toDate":{"type":"string","description":"自定义止日（包含当天），YYYY-MM-DD"},
+             "groupBy":{"type":"string","enum":["NONE","STATUS","TYPE","CATEGORY","ROLE","WORKER","MODULE","DAY"],
+                        "description":"选择当前域支持的分组；不确定时使用 NONE"},
+             "countOnly":{"type":"boolean","description":"true 时只返回授权范围内的数量或分组数量"},
+             "orderNo":{"type":"string","description":"仅工单日志可用的完整关联工单号"}}
             """;
 
     private static final String EXTENDED_PROPERTIES = """
@@ -99,7 +107,33 @@ public class ConciergeCapabilityCatalog {
             field("groupByWorker", "boolean", ADMIN, Operator.FLAG),
             field("detailField", "enum", ALL_ROLES, Operator.EQ),
             field("activityTime", "datetime", ALL_ROLES, Operator.EQ),
-            field("total", "integer", ALL_ROLES, Operator.EQ)
+            field("total", "integer", ALL_ROLES, Operator.EQ),
+            field("count", "integer", ALL_ROLES, Operator.EQ)
+    );
+    private static final List<FieldDefinition> ORDER_LOG_FIELDS = List.of(
+            field("id", "integer", ALL_ROLES, Operator.EQ),
+            field("orderNo", "string", ALL_ROLES, Operator.CONTAINS),
+            field("keyword", "string", ALL_ROLES, Operator.CONTAINS),
+            field("status", "enum", ALL_ROLES, Operator.EQ),
+            field("type", "enum", ALL_ROLES, Operator.EQ),
+            field("role", "enum", ALL_ROLES, Operator.EQ),
+            field("dateFrom", "date", ALL_ROLES, Operator.RANGE_START),
+            field("dateTo", "date", ALL_ROLES, Operator.RANGE_END),
+            field("groupBy", "enum", ALL_ROLES, Operator.EQ),
+            field("countOnly", "boolean", ALL_ROLES, Operator.FLAG),
+            field("activityTime", "datetime", ALL_ROLES, Operator.EQ),
+            field("count", "integer", ALL_ROLES, Operator.EQ)
+    );
+    private static final List<FieldDefinition> WORKER_DIRECTORY_FIELDS = List.of(
+            field("id", "integer", ADMIN, Operator.EQ),
+            field("keyword", "string", ADMIN, Operator.CONTAINS),
+            field("status", "enum", ADMIN, Operator.EQ),
+            field("type", "enum", ADMIN, Operator.EQ),
+            field("dateFrom", "date", ADMIN, Operator.RANGE_START),
+            field("dateTo", "date", ADMIN, Operator.RANGE_END),
+            field("groupBy", "enum", ADMIN, Operator.EQ),
+            field("countOnly", "boolean", ADMIN, Operator.FLAG),
+            field("count", "integer", ADMIN, Operator.EQ)
     );
     private static final List<FieldDefinition> WORKER_FIELDS = List.of(
             field("id", "integer", ADMIN, Operator.EQ),
@@ -112,38 +146,130 @@ public class ConciergeCapabilityCatalog {
             field("auditStatus", "enum", ADMIN, Operator.EQ),
             field("keyword", "string", ADMIN, Operator.CONTAINS)
     );
+    private static final List<FieldDefinition> USER_FIELDS = List.of(
+            field("id", "integer", ADMIN, Operator.EQ),
+            field("keyword", "string", ADMIN, Operator.CONTAINS),
+            field("status", "enum", ADMIN, Operator.EQ),
+            field("role", "enum", ADMIN, Operator.EQ),
+            field("dateFrom", "date", ADMIN, Operator.RANGE_START),
+            field("dateTo", "date", ADMIN, Operator.RANGE_END),
+            field("groupBy", "enum", ADMIN, Operator.EQ),
+            field("countOnly", "boolean", ADMIN, Operator.FLAG),
+            field("count", "integer", ADMIN, Operator.EQ)
+    );
     private static final List<FieldDefinition> NOTIFICATION_FIELDS = List.of(
             field("id", "integer", ALL_ROLES, Operator.EQ),
             field("unreadOnly", "boolean", ALL_ROLES, Operator.FLAG),
+            field("keyword", "string", ALL_ROLES, Operator.CONTAINS),
             field("title", "string", ALL_ROLES, Operator.CONTAINS),
-            field("createTime", "datetime", ALL_ROLES, Operator.RANGE_START, Operator.RANGE_END)
+            field("status", "enum", ALL_ROLES, Operator.EQ),
+            field("dateFrom", "date", ALL_ROLES, Operator.RANGE_START),
+            field("dateTo", "date", ALL_ROLES, Operator.RANGE_END),
+            field("groupBy", "enum", ALL_ROLES, Operator.EQ),
+            field("countOnly", "boolean", ALL_ROLES, Operator.FLAG),
+            field("createTime", "datetime", ALL_ROLES, Operator.RANGE_START, Operator.RANGE_END),
+            field("count", "integer", ALL_ROLES, Operator.EQ)
     );
     private static final List<FieldDefinition> ANNOUNCEMENT_FIELDS = List.of(
             field("id", "integer", ALL_ROLES, Operator.EQ),
             field("title", "string", ALL_ROLES, Operator.CONTAINS),
-            field("publishTime", "datetime", ALL_ROLES, Operator.RANGE_START, Operator.RANGE_END)
+            field("keyword", "string", ALL_ROLES, Operator.CONTAINS),
+            field("status", "enum", ALL_ROLES, Operator.EQ),
+            field("type", "enum", ALL_ROLES, Operator.EQ),
+            field("role", "enum", ALL_ROLES, Operator.EQ),
+            field("dateFrom", "date", ALL_ROLES, Operator.RANGE_START),
+            field("dateTo", "date", ALL_ROLES, Operator.RANGE_END),
+            field("groupBy", "enum", ALL_ROLES, Operator.EQ),
+            field("countOnly", "boolean", ALL_ROLES, Operator.FLAG),
+            field("publishTime", "datetime", ALL_ROLES, Operator.RANGE_START, Operator.RANGE_END),
+            field("count", "integer", ALL_ROLES, Operator.EQ)
     );
     private static final List<FieldDefinition> PROPERTY_FIELDS = List.of(
-            field("keyword", "string", OWNER, Operator.CONTAINS),
-            field("isDefault", "boolean", OWNER, Operator.FLAG),
-            field("id", "integer", OWNER, Operator.EQ)
+            field("id", "integer", ADMIN_OWNER, Operator.EQ),
+            field("keyword", "string", ADMIN_OWNER, Operator.CONTAINS),
+            field("status", "enum", ADMIN_OWNER, Operator.EQ),
+            field("dateFrom", "date", ADMIN_OWNER, Operator.RANGE_START),
+            field("dateTo", "date", ADMIN_OWNER, Operator.RANGE_END),
+            field("groupBy", "enum", ADMIN_OWNER, Operator.EQ),
+            field("countOnly", "boolean", ADMIN_OWNER, Operator.FLAG),
+            field("count", "integer", ADMIN_OWNER, Operator.EQ)
+    );
+    private static final List<FieldDefinition> CATEGORY_FIELDS = List.of(
+            field("id", "integer", ALL_ROLES, Operator.EQ),
+            field("keyword", "string", ALL_ROLES, Operator.CONTAINS),
+            field("status", "enum", ALL_ROLES, Operator.EQ),
+            field("type", "enum", ALL_ROLES, Operator.EQ),
+            field("groupBy", "enum", ALL_ROLES, Operator.EQ),
+            field("countOnly", "boolean", ALL_ROLES, Operator.FLAG),
+            field("count", "integer", ALL_ROLES, Operator.EQ)
     );
     private static final List<FieldDefinition> FEEDBACK_FIELDS = List.of(
-            field("keyword", "string", ADMIN_OWNER, Operator.CONTAINS),
-            field("feedbackStatus", "integer", roles("OWNER", "ADMIN"), Operator.EQ),
-            field("createTime", "datetime", roles("OWNER", "ADMIN"), Operator.EQ),
-            field("id", "integer", roles("OWNER", "ADMIN"), Operator.EQ)
+            field("keyword", "string", ALL_ROLES, Operator.CONTAINS),
+            field("feedbackStatus", "integer", ALL_ROLES, Operator.EQ),
+            field("status", "enum", ALL_ROLES, Operator.EQ),
+            field("type", "enum", ALL_ROLES, Operator.EQ),
+            field("role", "enum", ALL_ROLES, Operator.EQ),
+            field("dateFrom", "date", ALL_ROLES, Operator.RANGE_START),
+            field("dateTo", "date", ALL_ROLES, Operator.RANGE_END),
+            field("groupBy", "enum", ALL_ROLES, Operator.EQ),
+            field("countOnly", "boolean", ALL_ROLES, Operator.FLAG),
+            field("createTime", "datetime", ALL_ROLES, Operator.EQ),
+            field("id", "integer", ALL_ROLES, Operator.EQ),
+            field("count", "integer", ALL_ROLES, Operator.EQ)
     );
     private static final List<FieldDefinition> EVALUATION_FIELDS = List.of(
             field("score", "integer", ALL_ROLES, Operator.EQ),
+            field("keyword", "string", ALL_ROLES, Operator.CONTAINS),
+            field("worker", "string", ALL_ROLES, Operator.CONTAINS),
             field("id", "integer", ALL_ROLES, Operator.EQ),
-            field("createTime", "datetime", ALL_ROLES, Operator.RANGE_START, Operator.RANGE_END)
+            field("dateFrom", "date", ALL_ROLES, Operator.RANGE_START),
+            field("dateTo", "date", ALL_ROLES, Operator.RANGE_END),
+            field("groupBy", "enum", ALL_ROLES, Operator.EQ),
+            field("countOnly", "boolean", ALL_ROLES, Operator.FLAG),
+            field("createTime", "datetime", ALL_ROLES, Operator.RANGE_START, Operator.RANGE_END),
+            field("count", "integer", ALL_ROLES, Operator.EQ)
     );
     private static final List<FieldDefinition> STATISTICS_FIELDS = List.of(
             field("metric", "enum", roles("ADMIN", "WORKER"), Operator.EQ),
             field("id", "integer", roles("ADMIN", "WORKER"), Operator.EQ),
             field("dateFrom", "date", roles("ADMIN", "WORKER"), Operator.RANGE_START),
-            field("dateTo", "date", roles("ADMIN", "WORKER"), Operator.RANGE_END)
+            field("dateTo", "date", roles("ADMIN", "WORKER"), Operator.RANGE_END),
+            field("groupBy", "enum", roles("ADMIN", "WORKER"), Operator.EQ),
+            field("countOnly", "boolean", roles("ADMIN", "WORKER"), Operator.FLAG),
+            field("count", "integer", roles("ADMIN", "WORKER"), Operator.EQ)
+    );
+    private static final List<FieldDefinition> SLA_FIELDS = List.of(
+            field("id", "integer", ADMIN, Operator.EQ),
+            field("keyword", "string", ADMIN, Operator.CONTAINS),
+            field("status", "enum", ADMIN, Operator.EQ),
+            field("category", "string", ADMIN, Operator.CONTAINS),
+            field("groupBy", "enum", ADMIN, Operator.EQ),
+            field("countOnly", "boolean", ADMIN, Operator.FLAG),
+            field("count", "integer", ADMIN, Operator.EQ)
+    );
+    private static final List<FieldDefinition> OPERATION_LOG_FIELDS = List.of(
+            field("id", "integer", ADMIN, Operator.EQ),
+            field("keyword", "string", ADMIN, Operator.CONTAINS),
+            field("status", "enum", ADMIN, Operator.EQ),
+            field("role", "enum", ADMIN, Operator.EQ),
+            field("module", "string", ADMIN, Operator.CONTAINS),
+            field("dateFrom", "date", ADMIN, Operator.RANGE_START),
+            field("dateTo", "date", ADMIN, Operator.RANGE_END),
+            field("groupBy", "enum", ADMIN, Operator.EQ),
+            field("countOnly", "boolean", ADMIN, Operator.FLAG),
+            field("createTime", "datetime", ADMIN, Operator.RANGE_START, Operator.RANGE_END),
+            field("count", "integer", ADMIN, Operator.EQ)
+    );
+    private static final List<FieldDefinition> KNOWLEDGE_FIELDS = List.of(
+            field("id", "integer", ADMIN, Operator.EQ),
+            field("keyword", "string", ADMIN, Operator.CONTAINS),
+            field("status", "enum", ADMIN, Operator.EQ),
+            field("category", "string", ADMIN, Operator.CONTAINS),
+            field("dateFrom", "date", ADMIN, Operator.RANGE_START),
+            field("dateTo", "date", ADMIN, Operator.RANGE_END),
+            field("groupBy", "enum", ADMIN, Operator.EQ),
+            field("countOnly", "boolean", ADMIN, Operator.FLAG),
+            field("count", "integer", ADMIN, Operator.EQ)
     );
     private static final List<FieldDefinition> TASK_FIELDS = List.of(
             field("status", "enum", WORKER, Operator.EQ),
@@ -155,13 +281,20 @@ public class ConciergeCapabilityCatalog {
     private static final Map<String, DomainDefinition> DOMAIN_DEFINITIONS = domains(
             domain("work_order", "工单", ALL_ROLES, ORDER_FIELDS,
                     Kind.ORDERS, Kind.ORDER_REPORT, Kind.ORDER_LOOKUP, Kind.ORDER_DETAIL),
+            domain("work_order_log", "工单流转日志", ALL_ROLES, ORDER_LOG_FIELDS, Kind.WORK_ORDER_LOGS),
             domain("worker", "师傅负载", ADMIN, WORKER_FIELDS, Kind.WORKER_LOAD, Kind.PENDING_WORKERS),
+            domain("worker_directory", "师傅人员目录", ADMIN, WORKER_DIRECTORY_FIELDS, Kind.WORKERS),
+            domain("user_account", "用户账号", ADMIN, USER_FIELDS, Kind.USERS),
             domain("notification", "通知", ALL_ROLES, NOTIFICATION_FIELDS, Kind.NOTIFICATIONS),
             domain("announcement", "公告", ALL_ROLES, ANNOUNCEMENT_FIELDS, Kind.ANNOUNCEMENTS),
-            domain("property", "房产", OWNER, PROPERTY_FIELDS, Kind.PROPERTIES),
-            domain("feedback", "问题反馈", roles("OWNER", "ADMIN"), FEEDBACK_FIELDS, Kind.FEEDBACK),
+            domain("property", "房产", ADMIN_OWNER, PROPERTY_FIELDS, Kind.PROPERTIES),
+            domain("category", "报修分类", ALL_ROLES, CATEGORY_FIELDS, Kind.CATEGORIES),
+            domain("feedback", "问题反馈", ALL_ROLES, FEEDBACK_FIELDS, Kind.FEEDBACK),
             domain("evaluation", "维修评价", ALL_ROLES, EVALUATION_FIELDS, Kind.EVALUATIONS),
+            domain("sla", "SLA 规则", ADMIN, SLA_FIELDS, Kind.SLA_CONFIGS),
             domain("statistics", "统计", roles("ADMIN", "WORKER"), STATISTICS_FIELDS, Kind.STATISTICS),
+            domain("operation_log", "操作审计日志", ADMIN, OPERATION_LOG_FIELDS, Kind.OPERATION_LOGS),
+            domain("knowledge", "知识库", ADMIN, KNOWLEDGE_FIELDS, Kind.KNOWLEDGE),
             domain("task", "师傅待办", WORKER, TASK_FIELDS, Kind.TODOS),
             domain("worker_status", "师傅工作状态", WORKER, TASK_FIELDS, Kind.WORK_STATUS)
     );
@@ -290,8 +423,9 @@ public class ConciergeCapabilityCatalog {
             case ORDERS, ORDER_REPORT -> ORDERS;
             case ORDER_LOOKUP, ORDER_DETAIL -> DETAIL;
             case WORKER_LOAD -> LOAD;
-            case PROPERTIES, FEEDBACK, EVALUATIONS, STATISTICS, NOTIFICATIONS, ANNOUNCEMENTS,
-                 PENDING_WORKERS, WORK_STATUS, TODOS -> DOMAINS;
+            case WORK_ORDER_LOGS, WORKERS, USERS, PROPERTIES, CATEGORIES, FEEDBACK, EVALUATIONS, STATISTICS,
+                 NOTIFICATIONS, ANNOUNCEMENTS, PENDING_WORKERS, WORK_STATUS, TODOS, SLA_CONFIGS,
+                 OPERATION_LOGS, KNOWLEDGE -> DOMAINS;
             case QUERY_CONTEXT, UNSUPPORTED -> ROUTE;
         };
     }
@@ -300,13 +434,20 @@ public class ConciergeCapabilityCatalog {
     public static String domainFor(Kind kind) {
         return switch (kind) {
             case ORDERS, ORDER_REPORT, ORDER_LOOKUP, ORDER_DETAIL -> "work_order";
+            case WORK_ORDER_LOGS -> "work_order_log";
             case WORKER_LOAD, PENDING_WORKERS -> "worker";
+            case WORKERS -> "worker_directory";
+            case USERS -> "user_account";
             case NOTIFICATIONS -> "notification";
             case ANNOUNCEMENTS -> "announcement";
             case PROPERTIES -> "property";
+            case CATEGORIES -> "category";
             case FEEDBACK -> "feedback";
             case EVALUATIONS -> "evaluation";
+            case SLA_CONFIGS -> "sla";
             case STATISTICS -> "statistics";
+            case OPERATION_LOGS -> "operation_log";
+            case KNOWLEDGE -> "knowledge";
             case TODOS -> "task";
             case WORK_STATUS -> "worker_status";
             case QUERY_CONTEXT, UNSUPPORTED -> "conversation";
