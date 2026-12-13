@@ -367,7 +367,7 @@ async function send(text = draft.value) {
       sessions.value = [session, ...sessions.value]
     }
     const turn = reactive({
-      requestId: requestId(), content, orderId: props.orderId, state: 'PENDING', answer: '', citations: []
+      requestId: requestId(), content, orderId: props.orderId, state: 'PENDING', answer: '', citations: [], tables: [], tableBlocks: []
     })
     messages.value.push(turn)
     draft.value = ''
@@ -395,9 +395,9 @@ function run(turn, operationRequest = null) {
   busy.value = true
   activeRun = turn
   turn.state = 'PENDING'
-  // 重试时保留同一个 requestId，清掉上一轮尝试已经渲染的内容。
+  // 重试时保留同一个 requestId，清空上一轮内容；表格使用数组承接多个结果块。
   turn.answer = ''
-  turn.table = null
+  turn.tables = []
   turn.link = null
   turn.error = ''
   turn.operationError = ''
@@ -426,8 +426,18 @@ function run(turn, operationRequest = null) {
       if (activeRun !== turn) return
       if (event === 'message') turn.answer += data.delta || ''
       if (event === 'table') {
-        turn.table = data
-        turn.tableExpanded = false
+        // 一次回答可能包含多个查询块。blockId 用于识别同一张表的迟到事件或重试事件。
+        const blockId = data.blockId || `block-${turn.tables.length + 1}`
+        const renderedIndex = turn.tables.findIndex(table => table.blockId === blockId)
+        const rendered = {
+          ...data,
+          blockId,
+          expanded: false,
+          loading: false,
+          error: ''
+        }
+        if (renderedIndex >= 0) turn.tables.splice(renderedIndex, 1, rendered)
+        else turn.tables.push(rendered)
       }
       if (event === 'citations') turn.citations = data.items || []
       if (event === 'link') turn.link = data
@@ -438,6 +448,8 @@ function run(turn, operationRequest = null) {
       if (event === 'done') {
         turn.id = data.messageId
         turn.hasTable = data.hasTable
+        // 记录本次实际收到的块 ID，消息完成后再重试时可保持相同的表格集合。
+        turn.tableBlocks = turn.tables.map(table => table.blockId)
         turn.operationId = data.operationId || turn.operationId
         turn.state = 'COMPLETE'
         complete = true
@@ -471,32 +483,54 @@ async function loadOperation(turn, page = 1) {
   }
 }
 
-async function loadTable(turn, page = 1) {
-  if (turn.tableLoading || !turn.id) return
-  turn.tableLoading = true
-  turn.tableError = ''
+async function loadTable(turn, blockId = 'block-1', page = 1) {
+  // 历史消息只保存“是否有表”，首次打开时按第一块恢复。运行中的新消息则直接用块 ID 定位。
+  turn.tables ||= []
+  const existing = turn.tables.find(table => table.blockId === blockId)
+  if (existing?.loading || !turn.id) return
+  if (existing) existing.error = ''
+  const placeholder = {
+    blockId,
+    title: existing?.title || '查询结果',
+    columns: [],
+    rows: [],
+    total: 0,
+    page,
+    hasMore: false,
+    summary: '',
+    expanded: false,
+    loading: true,
+    error: ''
+  }
+  if (existing) turn.tables.splice(turn.tables.indexOf(existing), 1, placeholder)
+  else turn.tables.push(placeholder)
   try {
-    const table = await fetchConciergeTable(selected.value, turn.id, page)
-    // 翻页接口已按当前权限重查，使用这次返回的摘要和表格一起刷新显示。
-    turn.answer = table.summary || ''
-    turn.table = table
-    turn.tableExpanded = false
+    const table = await fetchConciergeTable(selected.value, turn.id, page, blockId)
+    // 翻页接口会按当前登录权限重新执行该块，只替换对应表格，不覆盖其他结果块。
+    const refreshed = { ...table, blockId: table.blockId || blockId, expanded: false, loading: false, error: '' }
+    const index = turn.tables.findIndex(item => item.blockId === blockId)
+    if (index >= 0) turn.tables.splice(index, 1, refreshed)
+    else turn.tables.push(refreshed)
   } catch (error) {
-    turn.answer = ''
-    turn.table = null
-    turn.tableError = error.message || '查询失败，请重试'
-  } finally {
-    turn.tableLoading = false
+    // 失败提示挂在具体表格上，其他已成功的结果继续可用。
+    const index = turn.tables.findIndex(item => item.blockId === blockId)
+    if (index >= 0) {
+      turn.tables.splice(index, 1, {
+        ...placeholder,
+        loading: false,
+        error: error.message || '查询失败，请重试'
+      })
+    }
   }
 }
 
-function visibleRows(turn) {
+function visibleRows(table) {
   // 默认给结论留出空间，用户需要明细时再展开当前页全部行。
-  return turn.tableExpanded ? turn.table.rows : turn.table.rows.slice(0, tablePreviewSize)
+  return table.expanded ? table.rows : table.rows.slice(0, tablePreviewSize)
 }
 
-function toggleRows(turn) {
-  turn.tableExpanded = !turn.tableExpanded
+function toggleRows(table) {
+  table.expanded = !table.expanded
 }
 
 function navigate(path) {
@@ -631,16 +665,16 @@ function onComposerKey(event) {
               <p v-if="turn.citations?.length" class="concierge-source">
                 引用知识库：{{ turn.citations.map(item => item.title).filter(Boolean).join('、') || '来源标题暂不可用' }}
               </p>
-              <div v-if="turn.table" class="concierge-results">
+              <div v-for="table in turn.tables" :key="table.blockId" class="concierge-results">
                 <div class="concierge-results__heading">
-                  <strong>{{ turn.table.title }}</strong>
-                  <span>{{ turn.table.total }} 条</span>
+                  <strong>{{ table.title }}</strong>
+                  <span>{{ table.total }} 条</span>
                 </div>
-                <div v-if="turn.table.rows.length" class="concierge-table-scroll" tabindex="0" aria-label="查询结果表格">
+                <div v-if="table.rows.length" class="concierge-table-scroll" tabindex="0" aria-label="查询结果表格">
                   <table class="concierge-table">
-                    <thead><tr><th v-for="col in turn.table.columns" :key="col" scope="col">{{ col }}</th></tr></thead>
+                    <thead><tr><th v-for="col in table.columns" :key="col" scope="col">{{ col }}</th></tr></thead>
                     <tbody>
-                      <tr v-for="(entry, index) in visibleRows(turn)" :key="index">
+                      <tr v-for="(entry, index) in visibleRows(table)" :key="index">
                         <td v-for="(cell, column) in entry.cells" :key="column">
                           <button v-if="column === 0 && entry.path" type="button" class="concierge-link"
                             @click="navigate(entry.path)">{{ cell }}</button>
@@ -650,25 +684,29 @@ function onComposerKey(event) {
                     </tbody>
                   </table>
                 </div>
+                <p v-else-if="table.loading" class="concierge-muted">正在查询…</p>
                 <p v-else class="concierge-muted">暂无符合条件的记录。</p>
-                <div v-if="turn.table.rows.length > tablePreviewSize" class="concierge-results__more">
-                  <button type="button" class="concierge-link" @click="toggleRows(turn)">
-                    {{ turn.tableExpanded ? '收起明细' : `展开全部 ${turn.table.rows.length} 行` }}
+                <div v-if="table.rows.length > tablePreviewSize" class="concierge-results__more">
+                  <button type="button" class="concierge-link" @click="toggleRows(table)">
+                    {{ table.expanded ? '收起明细' : `展开全部 ${table.rows.length} 行` }}
                   </button>
                 </div>
-                <div v-if="turn.table.page > 1 || turn.table.hasMore" class="concierge-results__pages">
-                  <button type="button" class="concierge-link" :disabled="turn.tableLoading || turn.table.page <= 1 || !turn.id"
-                    @click="loadTable(turn, turn.table.page - 1)">上一页</button>
-                  <span>第 {{ turn.table.page }} 页</span>
-                  <button type="button" class="concierge-link" :disabled="turn.tableLoading || !turn.table.hasMore || !turn.id"
-                    @click="loadTable(turn, turn.table.page + 1)">下一页</button>
+                <div v-if="table.page > 1 || table.hasMore" class="concierge-results__pages">
+                  <button type="button" class="concierge-link" :disabled="table.loading || table.page <= 1 || !turn.id"
+                    @click="loadTable(turn, table.blockId, table.page - 1)">上一页</button>
+                  <span>第 {{ table.page }} 页</span>
+                  <button type="button" class="concierge-link" :disabled="table.loading || !table.hasMore || !turn.id"
+                    @click="loadTable(turn, table.blockId, table.page + 1)">下一页</button>
                 </div>
+                <p v-if="table.error" class="concierge-alert" role="alert">{{ table.error }}</p>
               </div>
-              <p v-if="turn.tableError" class="concierge-alert" role="alert">{{ turn.tableError }}</p>
-              <button v-if="turn.hasTable && !turn.table" type="button" class="concierge-link" :disabled="turn.tableLoading"
-                @click="loadTable(turn)">
-                {{ turn.tableLoading ? '正在查询…' : '重新查询' }}
-              </button>
+              <div v-if="turn.hasTable && !turn.tables?.length" class="concierge-history-tables">
+                <!-- 历史消息只传块 ID，用户需要时再按当前权限恢复对应表格。 -->
+                <button v-for="(blockId, index) in (turn.tableBlocks?.length ? turn.tableBlocks : ['block-1'])"
+                  :key="blockId" type="button" class="concierge-link" @click="loadTable(turn, blockId, 1)">
+                  重新查询{{ turn.tableBlocks?.length > 1 ? `第 ${index + 1} 个结果` : '' }}
+                </button>
+              </div>
               <p v-if="turn.operationError" class="concierge-alert" role="alert">{{ turn.operationError }}</p>
               <button v-if="turn.operationId && !turn.operation" type="button" class="concierge-link"
                 :disabled="busy || turn.operationLoading" @click="loadOperation(turn)">
@@ -837,6 +875,7 @@ function onComposerKey(event) {
 .concierge-results { margin-top: 8px; border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; }
 .concierge-results__heading, .concierge-results__pages { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 8px 10px; background: var(--color-bg-sunken); font-size: .8125rem; }
 .concierge-results__more { padding: 4px 10px 7px; background: var(--color-bg-sunken); }
+.concierge-history-tables { display: flex; flex-wrap: wrap; gap: 10px; }
 .concierge-results__heading > span { flex: none; white-space: nowrap; }
 .concierge-results > .concierge-muted { padding-inline: 10px; }
 .concierge-table-scroll { overflow-x: auto; }

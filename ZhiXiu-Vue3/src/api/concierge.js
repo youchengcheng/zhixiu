@@ -11,8 +11,11 @@ export const createConciergeSession = () => http.post(SESSIONS, {})
 export const listConciergeHistory = (id, pageNum = 1) =>
   http.get(SESSIONS + '/' + id + '/messages', { params: { pageNum, pageSize: 20 } })
 
-export const fetchConciergeTable = (id, messageId, pageNum = 1) =>
-  http.get(SESSIONS + '/' + id + '/messages/' + messageId + '/table', { params: { pageNum } })
+// blockId 指定本次要翻页的结果块；旧调用不传时由后端继续使用 block-1。
+export const fetchConciergeTable = (id, messageId, pageNum = 1, blockId = 'block-1') =>
+  http.get(SESSIONS + '/' + id + '/messages/' + messageId + '/table', {
+    params: { pageNum, block: blockId }
+  })
 
 export const streamConciergeChat = (id, payload, callbacks) =>
   openJsonEventStream(SESSIONS + '/' + id + '/chat', payload, callbacks)

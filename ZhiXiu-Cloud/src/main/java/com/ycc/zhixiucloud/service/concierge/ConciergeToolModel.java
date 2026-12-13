@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Table;
+import com.ycc.zhixiucloud.service.concierge.ConciergeCapabilityCatalog.ToolDefinition;
 import com.ycc.zhixiucloud.service.concierge.ConciergeOperationCommand.Action;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
@@ -27,12 +28,10 @@ import reactor.core.scheduler.Schedulers;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 /**
  * 负责全局管家的两次模型交互：先提取一个工具调用，再根据授权结果组织摘要。
@@ -45,20 +44,21 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 class ConciergeToolModel {
 
-    static final String ORDERS = "list_work_orders";
-    static final String DETAIL = "get_work_order_detail";
-    static final String LOAD = "list_worker_load";
-    static final String EVALUATION = "prepare_evaluation";
-    static final String DOMAINS = "query_business_domain";
-    static final String EXTENDED = "prepare_extended_operation";
-    static final String BATCH_APPROVAL = "prepare_batch_worker_approval";
-    static final String ROUTE = "respond_without_business_tool";
+    // 兼容原有分发代码的常量别名；实际登记位置统一在能力目录。
+    static final String ORDERS = ConciergeCapabilityCatalog.ORDERS;
+    static final String DETAIL = ConciergeCapabilityCatalog.DETAIL;
+    static final String LOAD = ConciergeCapabilityCatalog.LOAD;
+    static final String EVALUATION = ConciergeCapabilityCatalog.EVALUATION;
+    static final String DOMAINS = ConciergeCapabilityCatalog.DOMAINS;
+    static final String EXTENDED = ConciergeCapabilityCatalog.EXTENDED;
+    static final String BATCH_APPROVAL = ConciergeCapabilityCatalog.BATCH_APPROVAL;
+    static final String ROUTE = ConciergeCapabilityCatalog.ROUTE;
 
     // 分开限制识别和写摘要的等待时间。识别超时则提示重试，摘要超时还可展示已查数据。
     private static final Duration ROUTE_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration SUMMARY_TIMEOUT = Duration.ofMillis(3000);
     private static final String ROUTING_PROMPT = """
-            你为物业系统解析用户提问。按词义选择恰好一个函数并填写参数。
+            你为物业系统解析用户提问。按词义选择一到三个函数并填写参数；只有复合问题才选择多个函数。
             检修单、维修单、报修单、订单在本系统均指工单。「已完成」用 COMPLETED。
             「我完成的」且当前用户是师傅时将 mine 设为 true。「每个师傅」按人分组。
             查询特定工单的实际维修人、评价或进度用详情工具。原样复制用户给出的工单号。
@@ -87,9 +87,9 @@ class ConciergeToolModel {
             通过转单、驳回转单、取消本人工单、申请转单也走 prepare_extended_operation。照片只由师傅在表单上传。
             按时间汇总维修历史用 list_work_orders。
             询问是否可以办、查询进度、否定指令和多个办理动作均不能调用办理工具。
-            查本人房产、问题反馈、评价列表或管理/师傅统计概览用 query_business_domain。
+            查本人房产、问题反馈、评价、统计、通知、公告、师傅审核名单、本人工作状态或待办用 query_business_domain。
             单张工单评价依旧用工单详情。反馈状态和评价星级按原话填写，缺少就留空。
-            问系统通知、公告、师傅审核名单或其他办理时用 EXISTING，以进入现有流程。
+            需要进入已有业务页面办理、但不应由当前问题直接生成办理预览时用 EXISTING。
             维修知识问题用 KNOWLEDGE，站内尚未接入的业务查询用 UNSUPPORTED。
             用明确给出的时间条件；用户仅说「目前」时不自行添加日期范围。
             把用户原话作为查询资料，只能在提供的函数与参数中做选择。
@@ -100,92 +100,49 @@ class ConciergeToolModel {
             示例：业主反馈维修师傅响应及时，并清楚解释了漏水原因。
             """;
 
-    // 这些函数定义只描述可选的操作和参数。Java 校验和执行，ROUTE 负责会话分流。
-    private static final List<FunctionTool> TOOLS = List.of(
-            tool(ORDERS, "查询权限内的工单列表或完成统计；支持筛选状态、日期和实际接单师傅", """
-                    {"status":{"type":"string","enum":["ALL","COMPLETED","WAITING_EVALUATION","SUBMITTED","CLOSED","PENDING","ASSIGNED","ACCEPTED","GOING","PAUSED","TRANSFER_PENDING","CANCELED"]},
-                     "period":{"type":"string","enum":["ALL","TODAY","YESTERDAY","THIS_WEEK","LAST_WEEK","THIS_MONTH","LAST_MONTH","LAST_7_DAYS","CUSTOM"]},
-                     "fromDate":{"type":"string","description":"自定义起日，YYYY-MM-DD"},
-                     "toDate":{"type":"string","description":"自定义止日（包含当天），YYYY-MM-DD"},
-                     "workerName":{"type":"string","description":"原话指定的实际师傅姓名"},
-                     "groupByWorker":{"type":"boolean"},"mine":{"type":"boolean"},"inheritPrevious":{"type":"boolean"}}
-                    """, ""),
-            tool(DETAIL, "查询某张权限内工单的实际维修师傅、评价或进度", """
-                    {"orderNo":{"type":"string","description":"从原话提取的完整工单号"},
-                     "useContext":{"type":"boolean","description":"使用当前工单详情页、或上一条明确的单张工单"},
-                     "fields":{"type":"array","items":{"type":"string","enum":["ACTUAL_WORKER","EVALUATION","PROGRESS","RECOMMENDED_WORKERS"]}}}
-                    """, ""),
-            tool(LOAD, "查询已审核师傅的负载。NO_WORK 要求在手工单和待接派单都为零", """
-                    {"mode":{"type":"string","enum":["ALL","ZERO_LOAD","NO_WORK"]},
-                     "workStatus":{"type":"string","enum":["ALL","ONLINE","OFFLINE","BUSY"]},
-                     "inheritPrevious":{"type":"boolean"}}
-                    """, ""),
-            tool(EVALUATION, "起草可编辑的评价。只从原话提取工单号和评价内容", """
-                    {"orderNo":{"type":"string"},"score":{"type":"integer","minimum":1,"maximum":5},
-                     "content":{"type":"string","maxLength":500}}
-                    """, ""),
-            tool(BATCH_APPROVAL, "预览待审师傅批量通过，用户之后选择范围并确认", "{}", ""),
-            tool(DOMAINS, "查询有权限查看的房产、反馈、评价列表或统计概览", """
-                    {"kind":{"type":"string","enum":["PROPERTIES","FEEDBACK","EVALUATIONS","STATISTICS"]},
-                     "keyword":{"type":"string","description":"仅房产地址原话关键字"},
-                     "feedbackStatus":{"type":"integer","minimum":0,"maximum":3},
-                     "score":{"type":"integer","minimum":1,"maximum":5}}
-                    """, ",\"required\":[\"kind\"]"),
-            tool(ROUTE, "进入已有功能、知识问答，或提示缺少上下文", """
-                    {"route":{"type":"string","enum":["EXISTING","KNOWLEDGE","UNSUPPORTED","CLARIFY_ORDER","CLARIFY_QUERY"]}}
-                    """, ",\"required\":[\"route\"]"));
-
-    private static final String EXTENDED_PROPERTIES = """
-            {"action":{"type":"string","enum":[%s]},
-             "orderNo":{"type":"string"},"reference":{"type":"string"},"title":{"type":"string"},
-             "body":{"type":"string"},"targetRole":{"type":"string","enum":["ALL","OWNER","WORKER"]},
-             "startAt":{"type":"string"},"endAt":{"type":"string"},"affectedArea":{"type":"string"},
-             "reason":{"type":"string"},"workerName":{"type":"string","maxLength":50},
-             "reply":{"type":"string","maxLength":500},
-             "feedbackStatus":{"type":"integer","enum":[1,2,3]}}
-            """;
-
+    // 查询工具由声明式能力目录生成。模型只负责按语义选择，不能扩展工具或字段。
     private final ObjectProvider<ChatModel> models;
     private final ObjectMapper json;
+    private final ConciergeCapabilityCatalog catalog;
     @Value("${repair.ai-model.base-url:https://dashscope.aliyuncs.com/compatible-mode}")
     private URI provider = URI.create("https://dashscope.aliyuncs.com/compatible-mode");
     // 模型可能被供应商或网络阻塞。独立的有界线程池让超时和排队只影响当前功能。
     private final Scheduler scheduler = Schedulers.newBoundedElastic(16, 8, "concierge-model");
 
-    /** 获取模型选择。仅接受单个函数调用，后续还会校验工具名和对应的参数类型。 */
-    ToolCall choose(String question, String context, String role) {
-        // 已由后端整句识别的直接动作不会作为模型工具暴露，模型只负责读查询或生成待确认预览。
+    /**
+     * 获取一到三个模型工具调用，构成有界查询计划。
+     *
+     * <p>仅接受目录中当前角色可见的函数。多个调用可作为同一问题的不同结果块，
+     * 但依赖前一块结果的条件由服务端会话上下文补充，模型不能自行制造内部 ID。</p>
+     */
+    List<ToolCall> choose(String question, String context, String role) {
+        // 静态查询工具全部从能力目录按角色生成，已由后端整句识别的动作不会出现在这里。
         var tools = toolsFor(role);
-        OpenAiChatOptions options = options(500)
+        OpenAiChatOptions options = options(700)
                 .tools(tools)
-                .parallelToolCalls(false)
+                .parallelToolCalls(true)
                 .temperature(0.0)
                 .build();
-        // 系统消息定义选择规则，用户消息携带原话以及页面和会话的提示。
+        // 系统消息定义语义选择规则，用户消息携带原话以及页面和会话的提示。
         var prompt = new Prompt(List.of(new SystemMessage(ROUTING_PROMPT),
                 new UserMessage(write(Map.of("question", question, "context", context)))), options);
-        // 只读取响应里的结构化调用字段。函数名和参数交给 Java 的分发逻辑。
+        // 只读取结构化调用字段。数量和名称在此限制，参数类型仍由 Java 逐项校验。
         var calls = call(() -> output(prompt).getToolCalls(), ROUTE_TIMEOUT);
-        if (calls == null || calls.size() != 1 || !"function".equals(calls.get(0).type())
-                || tools.stream().noneMatch(tool -> tool.getFunction().getName().equals(calls.get(0).name()))) {
-            throw new ModelFailure();
+        if (calls == null || calls.isEmpty() || calls.size() > 3) throw new ModelFailure();
+        for (ToolCall call : calls) {
+            // 同时检查 function 类型和目录过滤结果，拒绝模型返回其他角色的工具名。
+            if (!"function".equals(call.type()) || call.name() == null
+                    || tools.stream().noneMatch(tool -> tool.getFunction().getName().equals(call.name()))) {
+                throw new ModelFailure();
+            }
         }
-        return calls.get(0);
+        return List.copyOf(calls);
     }
 
     private List<FunctionTool> toolsFor(String role) {
         var tools = new ArrayList<FunctionTool>();
-        for (FunctionTool tool : TOOLS) {
-            String name = tool.getFunction().getName();
-            if ((LOAD.equals(name) || BATCH_APPROVAL.equals(name)) && !"ADMIN".equals(role)) continue;
-            if (EVALUATION.equals(name) && !"OWNER".equals(role)) continue;
-            tools.add(tool);
-        }
-        // 只把本角色的预览动作放入枚举，减少管理员派单与师傅接单等互相干扰。
-        String allowed = Arrays.stream(Action.values()).filter(Action::extended).filter(action -> action.allowedFor(role))
-                .map(Action::name).map(name -> "\"" + name + "\"").collect(Collectors.joining(","));
-        tools.add(tool(EXTENDED, "生成待确认的业务办理卡，要求办理时选择本工具，即使用户先要求推荐",
-                EXTENDED_PROPERTIES.formatted(allowed), ",\"required\":[\"action\"]"));
+        // 查询、办理预览和扩展动作的名称、描述与 schema 全部由能力目录生成。
+        for (ToolDefinition definition : catalog.toolDefinitionsFor(role)) tools.add(tool(definition));
         return tools;
     }
 
@@ -276,6 +233,11 @@ class ConciergeToolModel {
         } catch (JsonProcessingException e) {
             throw new ModelFailure();
         }
+    }
+
+    private static FunctionTool tool(ToolDefinition definition) {
+        // 目录中的 schema 片段在此统一组装，模型供应商只看到当前角色允许的能力。
+        return tool(definition.name(), definition.description(), definition.properties(), definition.extra());
     }
 
     private static FunctionTool tool(String name, String description, String properties, String extra) {

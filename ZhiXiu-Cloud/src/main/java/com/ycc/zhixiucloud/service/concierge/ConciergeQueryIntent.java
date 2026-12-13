@@ -1,10 +1,16 @@
 package com.ycc.zhixiucloud.service.concierge;
 
 import com.ycc.zhixiucloud.common.enums.OrderStatusEnum;
+import com.ycc.zhixiucloud.common.exception.BizException;
+import com.ycc.zhixiucloud.common.result.ResultCode;
 import com.ycc.zhixiucloud.common.enums.WorkStatusEnum;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Table;
 import com.ycc.zhixiucloud.service.concierge.ConciergeQueries.Kind;
 import com.ycc.zhixiucloud.service.concierge.ConciergeQueries.Query;
+import com.ycc.zhixiucloud.service.concierge.ConciergeQuerySpec.Block;
+import com.ycc.zhixiucloud.service.concierge.ConciergeQuerySpec.Filter;
+import com.ycc.zhixiucloud.service.concierge.ConciergeQuerySpec.Operator;
+import com.ycc.zhixiucloud.service.concierge.ConciergeQuerySpec.Plan;
 import com.ycc.zhixiucloud.service.concierge.ConciergeToolModel.ModelFailure;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -13,6 +19,7 @@ import java.time.DateTimeException;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -30,21 +37,6 @@ final class ConciergeQueryIntent {
 
     private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
     private static final Pattern ORDER_NO = Pattern.compile("[A-Z0-9-]{6,50}");
-    private static final String LIST_PERIOD = "(?:目前|当前|现在|今天|昨天|本周|这周|上周|本月|这个月|上月|上个月|近7天|最近7天)";
-    private static final Pattern REPAIR_SYMPTOM = Pattern.compile(
-            "(?:故障|坏了|困人|被困|漏水|滴水|渗水|不加热|不制冷|不工作|不排水|不回充|关不紧|停运|停电|异响|异味)");
-    private static final Pattern SITE_TASK = Pattern.compile(
-            "(?:工单|订单|检修单|报修单|(?:发起|提交|取消|帮我|我要)报修|查询|统计|查看|列出|预约|维保记录|通知|公告|评价|接单|派单)");
-    private static final Pattern REPAIR_ADVICE = Pattern.compile(
-            "(?:怎么(?:办|处理|排查|做)|如何(?:处理|排查|应对)|处置方法|(?:坏了|被困|停运|漏水)[。？！?!]?$)");
-    // 简单状态列表没有隐含条件，直接构造与模型工具相同的已校验查询规格。
-    private static final Pattern SIMPLE_STATUS_LIST = Pattern.compile(
-            "(?:请|帮我)?(?:查询|查一下|查|查看|列出)(?<mine>我|我的|本人)?(?<range>" + LIST_PERIOD + ")?"
-                    + "(?<status>已完成|已经完成|待评价|已关闭|待接单|处理中|已暂停|已取消)的?"
-                    + "(?:工单|检修单|报修单|维修单|订单)(?:列表|清单)?[。？?！!]?"
-                    + "|(?<subject>我|我的|本人)?(?<window>" + LIST_PERIOD + ")?(?:有哪些|列一下)(?<owned>我的|本人)?"
-                    + "(?<listed>已完成|已经完成|待评价|已关闭|待接单|处理中|已暂停|已取消)的?"
-                    + "(?:工单|检修单|报修单|维修单|订单)[。？?！!]?");
     private final ConciergeToolModel model;
     private final ConciergeQueries queries;
 
@@ -62,13 +54,7 @@ final class ConciergeQueryIntent {
         var recommendation = recommendationFollowUp(content, role, previous);
         if (recommendation != null) return recommendation;
 
-        var list = simpleStatusList(content, role);
-        if (list != null) return list;
-
-        // 明确的故障咨询无需先消耗一次模型请求做分类。正文仍走真实的知识检索与生成。
-        if (repairAdvice(content)) return new Decision(null, Route.KNOWLEDGE);
-
-        // 模型只需知道当前是否有明确对象。具体页面 ID 和旧查询条件留在后端继承。
+        // 模型只负责语义选择。具体页面 ID、旧查询条件和数据范围继续留在后端继承。
         String context = "角色：" + role + "；上海当前日期：" + LocalDate.now(BUSINESS_ZONE);
         if (pageId != null) context += "；页面有明确工单";
         if (previous != null) {
@@ -86,29 +72,52 @@ final class ConciergeQueryIntent {
                         : load.zeroLoad() ? LoadMode.ZERO_LOAD : LoadMode.ALL);
             }
         }
-        // 模型返回 name 和 arguments。名称决定走哪个固定分支，参数按该分支的 Java 类型读取。
-        var call = model.choose(content, context, role);
-        if (call.name() == null) throw new ModelFailure();
-        return switch (call.name()) {
-            case ConciergeToolModel.ORDERS -> orderList(model.arguments(call, OrderArgs.class), previous);
-            case ConciergeToolModel.DETAIL -> detail(model.arguments(call, DetailArgs.class), content, pageId, previous);
-            case ConciergeToolModel.LOAD -> load(model.arguments(call, LoadArgs.class), previous);
-            case ConciergeToolModel.EVALUATION -> new Decision(null, null, ConciergeOperationCommand.evaluation(
-                    model.arguments(call, ConciergeOperationCommand.PreviewArguments.class), content, pageId));
-            case ConciergeToolModel.BATCH_APPROVAL -> new Decision(null, null, new ConciergeOperationCommand(
-                    ConciergeOperationCommand.Action.BATCH_APPROVE_WORKERS, null, null));
-            case ConciergeToolModel.DOMAINS -> domain(model.arguments(call, DomainArgs.class));
-            case ConciergeToolModel.EXTENDED -> new Decision(null, null, ConciergeOperationCommand.extended(
-                    model.arguments(call, ConciergeOperationCommand.ExtensionArguments.class), content, pageId));
-            case ConciergeToolModel.ROUTE -> new Decision(null,
-                    Objects.requireNonNullElse(model.arguments(call, RouteArgs.class).route(), Route.UNSUPPORTED));
-            default -> throw new ModelFailure();
-        };
+
+        // 模型最多返回三个调用。全部调用都先经过目录角色过滤，再由 Java 解码具体参数。
+        var calls = model.choose(content, context, role);
+        var blocks = new java.util.ArrayList<Block>();
+        Route route = null;
+        ConciergeOperationCommand operation = null;
+        for (var call : calls) {
+            if (call.name() == null) throw new ModelFailure();
+            switch (call.name()) {
+                case ConciergeToolModel.ORDERS -> blocks.add(block(blocks.size(), orderList(
+                        model.arguments(call, OrderArgs.class), previous)));
+                case ConciergeToolModel.DETAIL -> blocks.add(block(blocks.size(), detail(
+                        model.arguments(call, DetailArgs.class), content, pageId, previous)));
+                case ConciergeToolModel.LOAD -> blocks.add(block(blocks.size(), load(
+                        model.arguments(call, LoadArgs.class), previous)));
+                case ConciergeToolModel.DOMAINS -> blocks.add(block(blocks.size(), domain(
+                        model.arguments(call, DomainArgs.class))));
+                case ConciergeToolModel.EVALUATION -> {
+                    requireSingle(calls);
+                    operation = ConciergeOperationCommand.evaluation(
+                            model.arguments(call, ConciergeOperationCommand.PreviewArguments.class), content, pageId);
+                }
+                case ConciergeToolModel.BATCH_APPROVAL -> {
+                    requireSingle(calls);
+                    operation = new ConciergeOperationCommand(
+                            ConciergeOperationCommand.Action.BATCH_APPROVE_WORKERS, null, null);
+                }
+                case ConciergeToolModel.EXTENDED -> {
+                    requireSingle(calls);
+                    operation = ConciergeOperationCommand.extended(
+                            model.arguments(call, ConciergeOperationCommand.ExtensionArguments.class), content, pageId);
+                }
+                case ConciergeToolModel.ROUTE -> {
+                    requireSingle(calls);
+                    route = Objects.requireNonNullElse(model.arguments(call, RouteArgs.class).route(), Route.UNSUPPORTED);
+                }
+                default -> throw new ModelFailure();
+            }
+        }
+        if (!blocks.isEmpty() && (blocks.size() > 3 || route != null || operation != null)) throw new ModelFailure();
+        return new Decision(blocks.isEmpty() ? null : new Plan(ConciergeQuerySpec.VERSION, blocks), route, operation);
     }
 
-    static boolean repairAdvice(String content) {
-        return REPAIR_SYMPTOM.matcher(content).find() && REPAIR_ADVICE.matcher(content).find()
-                && !SITE_TASK.matcher(content).find();
+    /** 办理和路由只允许单独出现，避免一个复合问题同时提交未知写入。 */
+    private static void requireSingle(java.util.List<?> calls) {
+        if (calls.size() != 1) throw new ModelFailure();
     }
 
     private Decision recommendationFollowUp(String content, String role, Query previous) {
@@ -173,62 +182,41 @@ final class ConciergeQueryIntent {
         };
     }
 
-    private static Decision simpleStatusList(String content, String role) {
-        var match = SIMPLE_STATUS_LIST.matcher(content.replaceAll("\\s+", ""));
-        if (!match.matches()) return null;
-        boolean mine = match.group("mine") != null || match.group("owned") != null || match.group("subject") != null;
-        // 管理员的「我的」含义不同，交给模型继续澄清，不扩大成管理端全站查询。
-        if (mine && "ADMIN".equals(role)) return null;
-        String label = Objects.requireNonNullElseGet(match.group("status"), () -> match.group("listed"));
-        // 师傅使用「待接单」也可能指派给自己的定向工单，保留模型对这一工作流的理解。
-        if ("WORKER".equals(role) && "待接单".equals(label)) return null;
-        Status status = switch (label) {
-            case "已完成", "已经完成" -> Status.COMPLETED;
-            case "待评价" -> Status.WAITING_EVALUATION;
-            case "已关闭" -> Status.CLOSED;
-            case "待接单" -> Status.PENDING;
-            case "处理中" -> Status.GOING;
-            case "已暂停" -> Status.PAUSED;
-            case "已取消" -> Status.CANCELED;
-            default -> throw new IllegalStateException("不支持的工单状态");
-        };
-        String when = Objects.toString(match.group("range"), Objects.toString(match.group("window"), ""));
-        PeriodChoice choice = switch (when) {
-            case "今天" -> PeriodChoice.TODAY;
-            case "昨天" -> PeriodChoice.YESTERDAY;
-            case "这周", "本周" -> PeriodChoice.THIS_WEEK;
-            case "上周" -> PeriodChoice.LAST_WEEK;
-            case "本月", "这个月" -> PeriodChoice.THIS_MONTH;
-            case "上月", "上个月" -> PeriodChoice.LAST_MONTH;
-            case "近7天", "最近7天" -> PeriodChoice.LAST_7_DAYS;
-            default -> null;
-        };
-        // 使用同一时间规格换算相对日期，历史重查才能保持原来的范围。
-        return orderList(new OrderArgs(status, choice, null, null, null, null, mine, false), null);
-    }
-
-    private static Decision domain(DomainArgs args) {
-        if (args.kind() == null || !List.of(Kind.PROPERTIES, Kind.FEEDBACK, Kind.EVALUATIONS, Kind.STATISTICS)
-                .contains(args.kind())) throw new ModelFailure();
-        if (args.keyword() != null && (args.kind() != Kind.PROPERTIES || args.keyword().length() > 100)
-                || args.feedbackStatus() != null && (args.kind() != Kind.FEEDBACK || args.feedbackStatus() < 0 || args.feedbackStatus() > 3)
-                || args.score() != null && (args.kind() != Kind.EVALUATIONS || args.score() < 1 || args.score() > 5)) {
-            return new Decision(null, Route.CLARIFY_QUERY);
+    private static Query domain(DomainArgs args) {
+        List<Kind> domains = List.of(Kind.PROPERTIES, Kind.FEEDBACK, Kind.EVALUATIONS, Kind.STATISTICS,
+                Kind.NOTIFICATIONS, Kind.ANNOUNCEMENTS, Kind.PENDING_WORKERS, Kind.WORK_STATUS, Kind.TODOS);
+        if (args.kind() == null || !domains.contains(args.kind())) {
+            throw BizException.of(ResultCode.PARAM_ERROR, "未登记的查询领域");
         }
-        Integer status = args.kind() == Kind.FEEDBACK ? args.feedbackStatus() : args.score();
-        return new Decision(new Query(args.kind(), null, args.keyword(), status == null ? null : status.toString()), null);
+        if (args.keyword() != null && args.keyword().length() > 100) {
+            throw BizException.of(ResultCode.PARAM_ERROR, "查询关键字过长");
+        }
+        if (args.feedbackStatus() != null && (args.kind() != Kind.FEEDBACK
+                || args.feedbackStatus() < 0 || args.feedbackStatus() > 3)) {
+            throw BizException.of(ResultCode.PARAM_ERROR, "反馈状态不合法");
+        }
+        if (args.score() != null && (args.kind() != Kind.EVALUATIONS || args.score() < 1 || args.score() > 5)) {
+            throw BizException.of(ResultCode.PARAM_ERROR, "评价星级不合法");
+        }
+        if (Boolean.TRUE.equals(args.unreadOnly()) && args.kind() != Kind.NOTIFICATIONS) {
+            throw BizException.of(ResultCode.PARAM_ERROR, "未读条件只适用于通知");
+        }
+        String status = args.kind() == Kind.NOTIFICATIONS && Boolean.TRUE.equals(args.unreadOnly()) ? "UNREAD"
+                : args.kind() == Kind.FEEDBACK ? Objects.toString(args.feedbackStatus(), null)
+                : args.kind() == Kind.EVALUATIONS ? Objects.toString(args.score(), null) : null;
+        return new Query(args.kind(), null, args.keyword(), status);
     }
 
-    private record DomainArgs(Kind kind, String keyword, Integer feedbackStatus, Integer score) {}
+    private record DomainArgs(Kind kind, String keyword, Integer feedbackStatus, Integer score, Boolean unreadOnly) {}
 
-    private static Decision orderList(OrderArgs args, Query previous) {
+    private static Query orderList(OrderArgs args, Query previous) {
         OrderFilter old = null;
         String previousStatus = null;
         if (Boolean.TRUE.equals(args.inheritPrevious())) {
             // 列表筛选只继承列表条件。对单张工单的追问统一由详情工具处理。
             if (previous == null || previous.kind() != Kind.ORDER_REPORT && previous.kind() != Kind.ORDERS
                     || singleOrder(previous) || previous.keyword() != null) {
-                return new Decision(null, Route.CLARIFY_QUERY);
+                throw BizException.of(ResultCode.PARAM_ERROR, "请先告诉我要筛选哪一组工单");
             }
             old = previous.orderFilter();
             previousStatus = previous.status();
@@ -239,23 +227,25 @@ final class ConciergeQueryIntent {
         Period range = args.period() == null ? old == null ? null : old.period() : period(args);
         if (args.period() == null && (args.fromDate() != null || args.toDate() != null)) throw new ModelFailure();
         String worker = args.workerName() == null ? old == null ? null : old.workerName() : args.workerName().strip();
-        if (worker != null && worker.length() > 50) throw new ModelFailure();
+        if (worker != null && worker.length() > 50) {
+            throw BizException.of(ResultCode.PARAM_ERROR, "师傅姓名过长");
+        }
         boolean grouped = args.groupByWorker() == null ? old != null && old.grouped() : args.groupByWorker();
         boolean mine = args.mine() == null ? old != null && old.mine() : args.mine();
-        // 保存的是固定查询类型、时间区间和业务条件，翻页和重查无需重新理解原话。
-        return new Decision(new Query(Kind.ORDER_REPORT, null, null, status,
+        // 保存固定查询类型、时间区间和业务条件，翻页和重查无需重新理解原话。
+        return new Query(Kind.ORDER_REPORT, null, null, status,
                 new OrderFilter(milestone, range, grouped, mine, worker == null || worker.isBlank() ? null : worker),
-                null), null);
+                null);
     }
 
-    private static Decision detail(DetailArgs args, String content, Long pageId, Query previous) {
+    private static Query detail(DetailArgs args, String content, Long pageId, Query previous) {
         String orderNo = args.orderNo() == null ? null : args.orderNo().strip().toUpperCase(Locale.ROOT);
         Long orderId = null;
         if (orderNo != null && !orderNo.isBlank()) {
-            // 模型给出的订单号必须能在本次用户原话中核实。用边界避免截取另一单的号码。
+            // 模型给出的订单号必须能在本次用户原话中核实。这里只做格式与原文边界校验。
             if (!ORDER_NO.matcher(orderNo).matches() || !Pattern.compile("(?<![A-Z0-9-])"
                     + Pattern.quote(orderNo) + "(?![A-Z0-9-])", Pattern.CASE_INSENSITIVE).matcher(content).find()) {
-                return new Decision(null, Route.CLARIFY_ORDER);
+                throw BizException.of(ResultCode.PARAM_ERROR, "工单号格式不正确或不是本次原话给出的号码");
             }
         } else if (Boolean.TRUE.equals(args.useContext())) {
             orderNo = null;
@@ -267,19 +257,19 @@ final class ConciergeQueryIntent {
             }
         }
         if (orderId == null && (orderNo == null || orderNo.isBlank())) {
-            return new Decision(null, Route.CLARIFY_ORDER);
+            throw BizException.of(ResultCode.PARAM_ERROR, "请提供要查询的工单号，或在工单详情页提问");
         }
-        // 默认查进度。模型指定的字段须属于详情工具支持的枚举，重复字段只取一次。
+        // 默认查进度。模型指定的字段须属于详情工具枚举，重复字段只取一次。
         List<DetailField> fields = args.fields() == null || args.fields().isEmpty()
                 ? List.of(DetailField.PROGRESS) : args.fields();
         if (fields.size() > DetailField.values().length || fields.stream().anyMatch(Objects::isNull)) {
-            throw new ModelFailure();
+            throw BizException.of(ResultCode.PARAM_ERROR, "工单详情字段不合法");
         }
-        return new Decision(new Query(Kind.ORDER_LOOKUP, orderId, orderNo, null, null, null,
-                fields.stream().distinct().toList()), null);
+        return new Query(Kind.ORDER_LOOKUP, orderId, orderNo, null, null, null,
+                fields.stream().distinct().toList());
     }
 
-    private static Decision load(LoadArgs args, Query previous) {
+    private static Query load(LoadArgs args, Query previous) {
         LoadFilter old = null;
         boolean hasPreviousLoad = previous != null && previous.kind() == Kind.WORKER_LOAD && previous.loadFilter() != null;
         // 仅传工作状态的追问，在已有负载查询时沿用该查询，避免在线筛选意外扩大工单范围。
@@ -287,7 +277,7 @@ final class ConciergeQueryIntent {
                 || args.inheritPrevious() == null && args.mode() == null && args.workStatus() != null && hasPreviousLoad;
         if (inherits) {
             if (!hasPreviousLoad) {
-                return new Decision(null, Route.CLARIFY_QUERY);
+                throw BizException.of(ResultCode.PARAM_ERROR, "请先查询一组师傅，再继续筛选");
             }
             old = previous.loadFilter();
         }
@@ -296,8 +286,80 @@ final class ConciergeQueryIntent {
         boolean zeroLoad = mode == null ? old != null && old.zeroLoad() : mode != LoadMode.ALL;
         boolean noPending = mode == null ? old != null && old.noPending() : mode == LoadMode.NO_WORK;
         WorkStatusEnum status = args.workStatus() == null ? old == null ? null : old.workStatus() : args.workStatus().value;
-        return new Decision(new Query(Kind.WORKER_LOAD, null, null, null, null, new LoadFilter(zeroLoad, noPending, status)),
-                null);
+        return new Query(Kind.WORKER_LOAD, null, null, null, null, new LoadFilter(zeroLoad, noPending, status));
+    }
+
+    /**
+     * 将已校验的可执行查询包装为 V1 计划块。
+     *
+     * <p>块中显式保存目录字段、操作符、排序和分页。executable 只由服务端生成，
+     * 用于复用已验证的 Mapper 查询；模型无法直接填写这个对象。</p>
+     */
+    private static Block block(int index, Query query) {
+        String primary = switch (query.kind()) {
+            case ORDER_REPORT -> query.orderFilter() != null && query.orderFilter().grouped() ? "total" : "activityTime";
+            case WORKER_LOAD -> "currentLoad";
+            case NOTIFICATIONS, FEEDBACK, EVALUATIONS -> "createTime";
+            case ANNOUNCEMENTS -> "publishTime";
+            case ORDERS, ORDER_LOOKUP, ORDER_DETAIL -> "activityTime";
+            case PROPERTIES, STATISTICS, TODOS, WORK_STATUS, PENDING_WORKERS -> "id";
+            case QUERY_CONTEXT, UNSUPPORTED -> throw BizException.of(ResultCode.PARAM_ERROR, "不可执行的查询类型");
+        };
+        String capability = ConciergeCapabilityCatalog.capabilityFor(query.kind());
+        String domain = ConciergeCapabilityCatalog.domainFor(query.kind());
+        return Block.of("block-" + (index + 1), capability, domain, filters(query),
+                primary, !List.of("id").contains(primary), query);
+    }
+
+    /** 将内部查询条件展开为可审计字段，供目录校验器逐项复核。 */
+    private static List<Filter> filters(Query query) {
+        var result = new ArrayList<Filter>();
+        add(result, "id", Operator.EQ, query.orderId());
+        switch (query.kind()) {
+            case ORDER_REPORT, ORDERS, ORDER_LOOKUP, ORDER_DETAIL -> {
+                add(result, "orderNo", Operator.CONTAINS, query.keyword());
+                add(result, "status", Operator.EQ, query.status());
+                if (query.orderFilter() != null) {
+                    OrderFilter filter = query.orderFilter();
+                    add(result, "milestone", Operator.EQ, filter.milestone() == null ? null : filter.milestone().label);
+                    add(result, "dateFrom", Operator.RANGE_START, filter.period() == null ? null : filter.period().from());
+                    add(result, "dateTo", Operator.RANGE_END, filter.period() == null ? null : filter.period().to().minusDays(1));
+                    add(result, "workerName", Operator.CONTAINS, filter.workerName());
+                    // 布尔筛选只在 true 时写入；缺省天然表示 false，避免低权限角色计划中出现
+                    // 仅管理员可见的 groupByWorker=false，也不会生成无意义的筛选条件。
+                    if (filter.mine()) add(result, "mine", Operator.FLAG, true);
+                    if (filter.grouped()) add(result, "groupByWorker", Operator.FLAG, true);
+                }
+                if (query.detailFields() != null) {
+                    for (DetailField field : query.detailFields()) add(result, "detailField", Operator.EQ, field.name());
+                }
+            }
+            case WORKER_LOAD -> {
+                if (query.loadFilter() != null) {
+                    LoadFilter filter = query.loadFilter();
+                    add(result, "loadMode", Operator.EQ,
+                            filter.noPending() ? "NO_WORK" : filter.zeroLoad() ? "ZERO_LOAD" : "ALL");
+                    add(result, "workStatus", Operator.EQ,
+                            filter.workStatus() == null ? null : filter.workStatus().getCode());
+                }
+            }
+            case NOTIFICATIONS -> {
+                // 未读筛选只在用户明确要求未读时记录；全部通知无需附加 false 条件。
+                if ("UNREAD".equals(query.status())) add(result, "unreadOnly", Operator.FLAG, true);
+            }
+            case FEEDBACK -> add(result, "feedbackStatus", Operator.EQ, query.status());
+            case EVALUATIONS -> add(result, "score", Operator.EQ, query.status());
+            case PROPERTIES -> add(result, "keyword", Operator.CONTAINS, query.keyword());
+            case ANNOUNCEMENTS, STATISTICS, TODOS, WORK_STATUS, PENDING_WORKERS -> {
+                // 这些域在当前版本按角色范围返回固定摘要，没有额外模型筛选参数。
+            }
+            case QUERY_CONTEXT, UNSUPPORTED -> throw BizException.of(ResultCode.PARAM_ERROR, "不可执行的查询类型");
+        }
+        return result;
+    }
+
+    private static void add(List<Filter> filters, String field, Operator operator, Object value) {
+        if (value != null) filters.add(new Filter(field, operator, Objects.toString(value)));
     }
 
     private static boolean singleOrder(Query query) {
@@ -392,9 +454,9 @@ final class ConciergeQueryIntent {
         }
     }
 
-    record Decision(Query query, Route route, ConciergeOperationCommand operation) {
-        Decision(Query query, Route route) {
-            this(query, route, null);
+    record Decision(Plan plan, Route route, ConciergeOperationCommand operation) {
+        Decision(Plan plan, Route route) {
+            this(plan, route, null);
         }
     }
 

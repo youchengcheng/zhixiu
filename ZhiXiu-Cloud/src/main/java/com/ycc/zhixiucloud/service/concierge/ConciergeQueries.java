@@ -69,30 +69,6 @@ public class ConciergeQueries {
     private final ConciergeExtendedQueries extended;
     private final AssignService assignments;
 
-    Query existingQuery(String content, String role) {
-        if (businessLink(content, role) != null) {
-            return null;
-        }
-        if (content.contains("通知") || content.contains("未读消息")) {
-            return new Query(Kind.NOTIFICATIONS, null, null, content.contains("未读") ? "UNREAD" : null);
-        }
-        if (content.contains("公告")) {
-            return new Query(Kind.ANNOUNCEMENTS, null, null, null);
-        }
-        if (mentionsAudit(content)) {
-            return new Query(Kind.PENDING_WORKERS, null, null, null);
-        }
-        if ("WORKER".equals(role) && (content.contains("在线状态") || content.contains("上下线")
-                || content.matches(".*我.*(在线|离线|上线|下线|忙碌).*"))) {
-            return new Query(Kind.WORK_STATUS, null, null, null);
-        }
-        if ("WORKER".equals(role) && (content.contains("待办") || content.contains("等我处理")
-                || content.contains("我的任务"))) {
-            return new Query(Kind.TODOS, null, null, null);
-        }
-        return null;
-    }
-
     public Link businessLink(String content, String role) {
         if (READ_REQUEST.matcher(content).find()) {
             return null;
@@ -421,10 +397,6 @@ public class ConciergeQueries {
         return content.substring(0, end) + "…";
     }
 
-    private static boolean mentionsAudit(String content) {
-        return content.contains("待审核") || content.contains("待审师傅")
-                || content.matches(".*(?:师傅.*审核|审核.*师傅).*");
-    }
 
     private static String path(String role, String suffix) {
         return "/" + role.toLowerCase(Locale.ROOT) + "/" + suffix;

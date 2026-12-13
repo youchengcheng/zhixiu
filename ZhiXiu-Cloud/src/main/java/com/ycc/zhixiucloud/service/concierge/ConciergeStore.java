@@ -1,9 +1,8 @@
 package com.ycc.zhixiucloud.service.concierge;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
-import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ycc.zhixiucloud.common.exception.BizException;
 import com.ycc.zhixiucloud.common.result.PageResult;
@@ -14,9 +13,13 @@ import com.ycc.zhixiucloud.response.CitationItem;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Message;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Session;
 import com.ycc.zhixiucloud.security.LoginUser;
+import com.ycc.zhixiucloud.service.concierge.ConciergeQueries.Query;
+import com.ycc.zhixiucloud.service.concierge.ConciergeQuerySpec.Block;
+import com.ycc.zhixiucloud.service.concierge.ConciergeQuerySpec.Page;
+import com.ycc.zhixiucloud.service.concierge.ConciergeQuerySpec.Plan;
+import com.ycc.zhixiucloud.service.concierge.ConciergeQuerySpec.Sort;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
@@ -27,6 +30,12 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.function.UnaryOperator;
 
+/**
+ * AI 管家会话、消息和版本化查询计划的持久化入口。
+ *
+ * <p>{@code query_spec} 继续复用现有 JSON 字段，不新增数据库列。新数据保存 V1 Plan，
+ * 读取时会识别旧版单查询 JSON 并转换为单块计划，保证已提交的历史会话仍可重查。</p>
+ */
 @Repository
 @RequiredArgsConstructor
 public class ConciergeStore {
@@ -85,15 +94,16 @@ public class ConciergeStore {
                 .stream().findFirst().orElse(null);
     }
 
-    public ConciergeQueries.Query previousQuery(long sessionId, long beforeMessageId) {
+    public Query previousQuery(long sessionId, long beforeMessageId) {
         // 只取当前消息之前最近一次已完成的查询，排除当前重试、澄清和知识问答。
-        return jdbc.query("""
+        Plan plan = jdbc.query("""
                         SELECT query_spec FROM ai_concierge_message
                         WHERE session_id = ? AND id < ? AND state = 'COMPLETE' AND query_spec IS NOT NULL
                         ORDER BY id DESC LIMIT 1
-                        """, (row, index) -> decode(row.getString("query_spec"),
-                        new TypeReference<ConciergeQueries.Query>() {}), sessionId, beforeMessageId)
+                        """, (row, index) -> decodePlan(row.getString("query_spec")), sessionId, beforeMessageId)
                 .stream().findFirst().orElse(null);
+        // 追问继承沿用首个块，复合问题的完整计划仍保存在该消息中。
+        return plan == null ? null : plan.primary();
     }
 
     public long start(long sessionId, Chat chat) {
@@ -115,10 +125,10 @@ public class ConciergeStore {
         return id;
     }
 
-    public void finish(long sessionId, long id, String answer, List<CitationItem> citations, ConciergeQueries.Query query) {
-        // 查询只序列化校验后的条件。知识答复的正文与引用继续走各自字段。
+    public void finish(long sessionId, long id, String answer, List<CitationItem> citations, Plan plan) {
+        // 查询保存完整 V1 单块或多块计划。知识答复的正文与引用继续走各自字段。
         String citationsJson = citations.isEmpty() ? null : encode(citations);
-        String queryJson = query == null ? null : encode(query);
+        String queryJson = plan == null ? null : encode(plan);
         transactions.executeWithoutResult(status -> {
             jdbc.update("""
                     UPDATE ai_concierge_message SET answer = ?, citations = ?, query_spec = ?, state = 'COMPLETE'
@@ -135,14 +145,17 @@ public class ConciergeStore {
     private SavedMessage stored(ResultSet row) throws SQLException {
         String query = row.getString("query_spec");
         String citations = row.getString("citations");
-        List<CitationItem> items = citations == null ? List.of() : decode(citations, new TypeReference<>() {});
+        List<CitationItem> items = citations == null ? List.of() : decode(citations);
+        Plan plan = query == null ? null : decodePlan(query);
         // 有 query_spec 的消息返回可重查标记，实际数据在再次鉴权后读取。
+        // 历史消息带上计划块 ID，前端刷新后可以逐块重查，而不是只恢复第一个表格。
+        List<String> tableBlocks = plan == null ? List.of() : plan.blocks().stream().map(block -> block.id()).toList();
         var message = new Message(row.getLong("id"), row.getString("request_id"), row.getString("user_content"),
-                row.getObject("context_order_id", Long.class), query == null ? row.getString("answer") : null,
-                items, query != null,
+                row.getObject("context_order_id", Long.class), plan == null ? row.getString("answer") : null,
+                items, plan != null,
                 row.getString("state"), row.getObject("create_time", LocalDateTime.class), null,
-                row.getObject("operation_id", Long.class));
-        return new SavedMessage(message, query == null ? null : decode(query, new TypeReference<>() {}));
+                row.getObject("operation_id", Long.class), tableBlocks);
+        return new SavedMessage(message, plan);
     }
 
     private Session session(ResultSet row, int index) throws SQLException {
@@ -154,7 +167,7 @@ public class ConciergeStore {
     }
 
     private static <T> PageResult<T> result(PageRequestVO page, long total, List<T> rows) {
-        return PageResult.of(new Page<T>(page.getPageNum(), page.getPageSize(), total).setRecords(rows));
+        return PageResult.of(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<T>(page.getPageNum(), page.getPageSize(), total).setRecords(rows));
     }
 
     private String encode(Object value) {
@@ -165,14 +178,40 @@ public class ConciergeStore {
         }
     }
 
-    private <T> T decode(String value, TypeReference<T> type) {
+    private <T> T decode(String value) {
         try {
-            return json.readValue(value, type);
+            return json.readValue(value, new com.fasterxml.jackson.core.type.TypeReference<>() {});
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("管家历史数据读取失败", e);
         }
     }
 
-    public record SavedMessage(Message message, ConciergeQueries.Query query) {
+    /**
+     * 解码新计划或旧版 Query。
+     *
+     * <p>旧记录没有 version 和 blocks。转换为单块计划时按查询类型补目录元数据，
+     * 执行仍走原有的经过鉴权 Mapper。</p>
+     */
+    private Plan decodePlan(String value) {
+        try {
+            JsonNode root = json.readTree(value);
+            if (root != null && root.has("version") && root.has("blocks")) {
+                return json.treeToValue(root, Plan.class);
+            }
+            Query legacy = json.treeToValue(root, Query.class);
+            Block block = Block.of("block-1", ConciergeCapabilityCatalog.capabilityFor(legacy.kind()),
+                    ConciergeCapabilityCatalog.domainFor(legacy.kind()), List.of(), "id", false, legacy);
+            return Plan.single(block);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("管家查询历史读取失败", e);
+        }
+    }
+
+    /** 消息及其可重查计划。旧调用方仍可通过 query() 取得首个可执行条件。 */
+    public record SavedMessage(Message message, Plan plan) {
+
+        public Query query() {
+            return plan == null ? null : plan.primary();
+        }
     }
 }

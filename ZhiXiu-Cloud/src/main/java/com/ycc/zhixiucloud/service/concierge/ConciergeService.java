@@ -11,7 +11,14 @@ import com.ycc.zhixiucloud.common.util.SecurityUtils;
 import com.ycc.zhixiucloud.request.ConciergeRequest.Chat;
 import com.ycc.zhixiucloud.request.ConciergeRequest.ConfirmOperation;
 import com.ycc.zhixiucloud.request.ConciergeRequest.SelectOperation;
+import com.ycc.zhixiucloud.response.ConciergeResponse;
 import com.ycc.zhixiucloud.response.ConciergeResponse.BatchItem;
+import com.ycc.zhixiucloud.response.ConciergeResponse.CapabilityCatalog;
+import com.ycc.zhixiucloud.service.concierge.ConciergeCapabilityCatalog.CapabilityDefinition;
+import com.ycc.zhixiucloud.service.concierge.ConciergeCapabilityCatalog.DomainDefinition;
+import com.ycc.zhixiucloud.service.concierge.ConciergeCapabilityCatalog.FieldDefinition;
+import com.ycc.zhixiucloud.service.concierge.ConciergeQuerySpec.Plan;
+import com.ycc.zhixiucloud.service.concierge.ConciergeQueryKernel.Evidence;
 import com.ycc.zhixiucloud.request.PageRequestVO;
 import com.ycc.zhixiucloud.response.CitationItem;
 import com.ycc.zhixiucloud.response.ConciergeResponse.Link;
@@ -41,6 +48,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.RejectedExecutionException;
@@ -71,6 +79,8 @@ public class ConciergeService {
     private final ConciergeQueryIntent intent;
     private final ConciergeToolModel toolModel;
     private final ConciergeOperationService operations;
+    private final ConciergeQueryKernel queryKernel;
+    private final ConciergeCapabilityCatalog capabilityCatalog;
 
     @Resource(name = "sseExecutor")
     private ThreadPoolTaskExecutor executor;
@@ -90,14 +100,53 @@ public class ConciergeService {
                 ? message.withLink(responseLink(message.content(), actor.getRoleCode(), message.answer())) : message);
     }
 
-    public Table table(long sessionId, long messageId, int page) {
-        // 翻页和历史重查先核对会话归属，再执行该条消息保存的查询条件。
+    /**
+     * 返回当前登录角色可见的 V1 能力目录。
+     *
+     * <p>字段和办理动作仍以服务端角色为准。响应不含执行器、数据库连接或敏感列。</p>
+     */
+    public CapabilityCatalog capabilities() {
+        LoginUser actor = requireLogin();
+        String role = actor.getRoleCode();
+        List<ConciergeResponse.Capability> capabilities = capabilityCatalog.capabilitiesFor(role).stream()
+                .map(capability -> capability(capability, role)).toList();
+        List<ConciergeResponse.OperationCapability> operations = capabilityCatalog.operations().stream()
+                .map(operation -> new ConciergeResponse.OperationCapability(operation.action(), operation.label(),
+                        operation.roles().stream().sorted().toList(), operation.risk(), operation.errorCodes()))
+                .toList();
+        return new CapabilityCatalog(ConciergeQuerySpec.VERSION, role, capabilities, operations);
+    }
+
+    /** 将内部能力定义转换成不含执行细节的接口视图。 */
+    private ConciergeResponse.Capability capability(CapabilityDefinition capability, String role) {
+        // conversation 与 operations 都是能力分组而不是可查询领域，接口不能拿它们查领域目录。
+        List<DomainDefinition> domains = ConciergeCapabilityCatalog.DOMAINS.equals(capability.name())
+                ? capabilityCatalog.domainsFor(role)
+                : Set.of("conversation", "operations").contains(capability.domain()) ? List.of()
+                : List.of(capabilityCatalog.requireDomain(capability.domain()));
+        List<ConciergeResponse.BusinessDomain> businessDomains = domains.stream().map(domain ->
+                new ConciergeResponse.BusinessDomain(domain.name(), domain.label(), domain.fields().stream()
+                        .filter(field -> field.roles().contains(role))
+                        .map(this::field).toList())).toList();
+        return new ConciergeResponse.Capability(capability.name(), capability.domain(),
+                capability.type().name(), capability.description(),
+                domains.stream().map(DomainDefinition::name).toList(), businessDomains);
+    }
+
+    /** 字段目录只返回名称、类型和操作符，不暴露 Mapper 参数名以外的内部实现。 */
+    private ConciergeResponse.Field field(FieldDefinition field) {
+        return new ConciergeResponse.Field(field.name(), field.type(),
+                field.operators().stream().sorted().map(Enum::name).toList());
+    }
+
+    public Table table(long sessionId, long messageId, String blockId, int page) {
+        // 翻页和历史重查先核对会话归属，再执行该条消息保存的查询块。
         store.requireSession(sessionId, requireLogin());
         var stored = store.requireMessage(sessionId, messageId);
-        if (stored.query() == null) {
+        if (stored.plan() == null) {
             throw BizException.of(ResultCode.NOT_FOUND, "这条消息没有查询表格");
         }
-        return queries.execute(stored.query(), page);
+        return queryKernel.executeBlock(stored.plan(), blockId, page);
     }
 
     public void chat(long sessionId, Chat request, SseEmitter emitter) {
@@ -188,11 +237,12 @@ public class ConciergeService {
                 }
                 if ("COMPLETE".equals(message.state())) {
                     // 已完成请求只重放经校验的查询条件，重新应用当前登录人的权限和实时数据。
-                    Table table = existing.query() == null ? null : queries.execute(existing.query(), 1);
-                    send(emitter, "message", Map.of("delta", table == null ? message.answer() : table.summary()));
-                    Link link = table == null ? responseLink(content, role, message.answer()) : null;
-                    finishEvents(emitter, message.id(), table, message.citations(), link);
-                    return;
+                    Evidence evidence = existing.plan() == null ? null : queryKernel.execute(existing.plan(), 1);
+                    List<Table> tables = evidence == null ? List.of() : summarizeDetails(evidence);
+                    String summary = evidence == null ? message.answer() : evidenceSummary(evidence, tables);
+                    send(emitter, "message", Map.of("delta", summary));
+                    Link link = evidence == null ? responseLink(content, role, message.answer()) : null;
+                    finishQueryEvents(emitter, message.id(), tables, message.citations(), link);
                 }
             }
 
@@ -214,17 +264,17 @@ public class ConciergeService {
                 sendOperation(sessionId, emitter, operations.start(sessionId, messageId, requireLogin(), decision.operation(), content));
                 return;
             }
-            Query query = decision.route() == Route.EXISTING
-                    ? queries.existingQuery(content, role) : decision.query();
-            if (query != null) {
-                // 列表的解读与表格复用同一批授权数据。只有详情中的评语还需要模型概括。
-                Table table = queries.execute(query, 1);
-                if (query.kind() == ConciergeQueries.Kind.ORDER_LOOKUP) table = summarize(table);
-                // 历史只保留能重新鉴权的查询条件。模型摘要和评语原文均随本次 SSE 结果发送。
-                store.finish(sessionId, messageId, "", List.of(), query);
-                // 事件顺序固定，前端先渲染摘要，再由 finishEvents 交付表格和结束信号。
-                send(emitter, "message", Map.of("delta", table.summary()));
-                finishEvents(emitter, messageId, table, List.of(), null);
+            Plan plan = decision.plan();
+            if (plan != null) {
+                // 目录校验、权限注入和业务查询统一由查询内核完成，结果按块顺序组装证据包。
+                Evidence evidence = queryKernel.execute(plan, 1);
+                List<Table> tables = summarizeDetails(evidence);
+                String summary = evidenceSummary(evidence, tables);
+                // 历史只保存可重新鉴权的 V1 计划。评语原文和模型概括随本次 SSE 结果发送。
+                store.finish(sessionId, messageId, "", List.of(), plan);
+                // 事件顺序保持 message、table*、done；单块查询与旧客户端完全一致。
+                send(emitter, "message", Map.of("delta", summary));
+                finishQueryEvents(emitter, messageId, tables, List.of(), null);
                 return;
             }
             if (decision.route() != Route.KNOWLEDGE) {
@@ -270,13 +320,47 @@ public class ConciergeService {
                 : queries.unavailableLink(content, role, answer);
     }
 
+    /** 对证据包中的工单详情评语逐块做受控概括，其余表格保持数据库事实原样。 */
+    private List<Table> summarizeDetails(Evidence evidence) {
+        var result = new java.util.ArrayList<Table>();
+        for (int index = 0; index < evidence.blocks().size(); index++) {
+            Table table = evidence.blocks().get(index).table();
+            if (table == null) continue;
+            var block = evidence.plan().blocks().get(index).executable();
+            result.add(block.kind() == ConciergeQueries.Kind.ORDER_LOOKUP ? summarize(table) : table);
+        }
+        return result;
+    }
+
+    /**
+     * 生成先于表格发送的统一摘要。
+     *
+     * <p>单块继续使用原表格摘要。多块按计划顺序连接数据库摘要，并为失败块保留原因，
+     * 确保已授权块仍可展示，客户端看到的文案不依赖模型自由生成。</p>
+     */
+    private static String evidenceSummary(Evidence evidence, List<Table> tables) {
+        if (tables.size() == 1) return tables.get(0).summary();
+        var parts = new java.util.ArrayList<String>();
+        for (var item : evidence.blocks()) {
+            if (item.table() != null) {
+                parts.add(item.table().summary());
+            } else if (item.message() != null) {
+                parts.add("有一个查询结果块未返回：" + item.message());
+            }
+        }
+        return String.join("\n\n", parts);
+    }
+
+    /** 评语模型失败时继续使用原始服务端摘要和已授权表格。 */
     private Table summarize(Table table) {
         // 只有工单详情评价需要把一条已授权的原文交给摘要模型，列表明细直接进入展示链路。
         int reviewColumn = table.columns().indexOf("评语");
         String review = reviewColumn >= 0 && !table.rows().isEmpty() ? table.rows().get(0).cells().get(reviewColumn) : "";
         if (review.isBlank() || "—".equals(review)) return table;
         String summary = toolModel.summarizeReview(table, review);
-        return new Table(table.title(), table.columns(), table.rows(), table.total(), table.page(), table.hasMore(), summary);
+        // 概括只替换摘要，必须保留块 ID，否则该表之后无法从历史记录独立翻页。
+        return new Table(table.title(), table.columns(), table.rows(), table.total(), table.page(), table.hasMore(),
+                summary, table.blockId());
     }
 
     private Answer answerKnowledge(String content, long sessionId, Consumer<String> output) {
@@ -290,15 +374,6 @@ public class ConciergeService {
             String reply = "知识问答暂不可用，请稍后重试。";
             output.accept(reply);
             return new Answer(reply, List.of());
-        }
-        // 单一主题且能核对作者短指引时，原文和来源同时来自同一条当前知识。
-        if (ConciergeQueryIntent.repairAdvice(content)) {
-            var guide = knowledge.exactQuickGuide(content);
-            if (guide.isPresent()) {
-                var value = guide.get();
-                output.accept(value.text());
-                return new Answer(value.text(), List.of(value.citation()));
-            }
         }
         List<Document> documents = retrieve(content);
         StringBuilder prompt = new StringBuilder(KNOWLEDGE_PROMPT);
@@ -329,11 +404,20 @@ public class ConciergeService {
     }
 
     private void finishEvents(SseEmitter emitter, long messageId, Table table, List<CitationItem> citations, Link link) {
-        if (table != null) send(emitter, "table", table);
+        finishQueryEvents(emitter, messageId, table == null ? List.of() : List.of(table), citations, link);
+    }
+
+    /**
+     * 按原事件名交付一个或多个表格。旧客户端只需继续处理每个 table 事件，
+     * done 中的 messageId 和 hasTable 语义保持不变。
+     */
+    private void finishQueryEvents(SseEmitter emitter, long messageId, List<Table> tables,
+                                   List<CitationItem> citations, Link link) {
+        for (Table table : tables) send(emitter, "table", table);
         if (!citations.isEmpty()) send(emitter, "citations", Map.of("items", citations));
         if (link != null) send(emitter, "link", link);
         // 前端用 messageId 请求历史表格，并根据 hasTable 决定是否提供重查入口。
-        send(emitter, "done", Map.of("messageId", Long.toString(messageId), "hasTable", table != null));
+        send(emitter, "done", Map.of("messageId", Long.toString(messageId), "hasTable", !tables.isEmpty()));
         emitter.complete();
     }
 
