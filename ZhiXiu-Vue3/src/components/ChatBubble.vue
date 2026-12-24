@@ -140,7 +140,6 @@ const timeText = computed(() => (props.time ? formatTime(props.time, '') : ''))
 
 .is-ai .chat-bubble__body {
   background: var(--color-bg-card);
-  border: 1px solid var(--color-border);
   border-top-left-radius: var(--radius-xs);
 }
 
@@ -156,7 +155,6 @@ const timeText = computed(() => (props.time ? formatTime(props.time, '') : ''))
 
 .is-user .chat-bubble__body {
   background: var(--color-primary-soft);
-  border: 1px solid var(--color-primary-border);
   border-top-right-radius: var(--radius-xs);
   color: var(--color-text-1);
 }

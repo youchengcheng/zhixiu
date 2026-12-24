@@ -10,6 +10,7 @@
 
 // 两种注册身份复用同一个页面外壳，切换时只替换表单。
 const registerPage = () => import('@/views/auth/RegisterPage.vue')
+const errorPage = () => import('@/views/common/ErrorPage.vue')
 
 export const constantRoutes = [
   {
@@ -33,13 +34,15 @@ export const constantRoutes = [
   {
     path: '/403',
     name: 'Forbidden',
-    component: () => import('@/views/error/Forbidden.vue'),
+    component: errorPage,
+    props: { code: '403', description: '你没有权限访问此页面。' },
     meta: { title: '无访问权限', public: true, layout: 'blank' }
   },
   {
     path: '/404',
     name: 'NotFound',
-    component: () => import('@/views/error/NotFound.vue'),
+    component: errorPage,
+    props: { code: '404', description: '你访问的页面不存在或已被移除。' },
     meta: { title: '页面不存在', public: true, layout: 'blank' }
   }
 ]

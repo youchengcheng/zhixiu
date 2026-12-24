@@ -14,9 +14,9 @@ spring:
   application:
     # 应用名，用于日志、监控等服务标识
     name: ZhiXiu-Cloud
-  # dev = 开发连接串；local = 本机密钥覆盖层（该文件不提交，缺失不影响启动）
+  # prod = 服务器连接串；dev = 本机连接串；local = 本机密钥覆盖层（该文件不提交，缺失不影响启动）
   profiles:
-    active: ${SPRING_PROFILES_ACTIVE:dev,local}
+    active: ${SPRING_PROFILES_ACTIVE:prod,local}
   servlet:
     multipart:
       # 单个上传文件大小上限（报修/完工图片），单位 MB
@@ -205,7 +205,7 @@ repair:
     # API Key：优先读环境变量 DASHSCOPE_API_KEY；此处默认值仅供本地联调，生产务必覆盖，禁止提交真实密钥
     api-key: ${DASHSCOPE_API_KEY:}
     # 对话模型名（流式问答）
-    chat-model: ${DASHSCOPE_CHAT_MODEL:qwen3.8-flash}
+    chat-model: ${DASHSCOPE_CHAT_MODEL:qwen4-max}
     # 向量化模型名（知识库入库与检索共用）
     embedding-model: ${DASHSCOPE_EMBEDDING_MODEL:text-embedding-v4}
     # 向量维度，必须与向量化模型输出一致，否则 RedisVectorStore 建索引/检索会失败

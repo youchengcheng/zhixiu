@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowUp, ChatDotRound, Check, Clock, Close, CopyDocument, Plus } from '@element-plus/icons-vue'
+import { ArrowUp, Check, Clock, Close, CopyDocument, Plus } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import ConciergeOperationCard from './ConciergeOperationCard.vue'
 import {
@@ -37,7 +37,7 @@ const viewportWidth = ref(0)
 const narrow = ref(false)
 const preferredDrawerWidth = ref(480)
 const launcherPosition = ref(null)
-const launcherHeight = ref(44)
+const launcherHeight = ref(52)
 const launcherDragging = ref(false)
 const minimumDrawerWidth = 360
 const tablePreviewSize = 3
@@ -126,6 +126,10 @@ onBeforeUnmount(() => {
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value))
+}
+
+function citationTitles(items) {
+  return (items || []).map(item => item.title).filter(Boolean).join('、') || '来源标题暂不可用'
 }
 
 function saveLayout() {
@@ -555,14 +559,19 @@ function onComposerKey(event) {
 
 <template>
   <Teleport to="body">
-    <button ref="launcher" type="button" class="concierge-launch"
-      :class="{ 'is-dragging': launcherDragging, 'is-positioned': launcherPosition !== null }"
-      :style="launcherStyle" :aria-expanded="open" title="点击打开，沿右侧拖动调整位置"
-      aria-description="用上下方向键调整位置"
-      @pointerdown="startLauncherDrag" @keydown="moveLauncherByKey" @click="openFromLauncher">
-      <el-icon aria-hidden="true"><ChatDotRound /></el-icon>
-      <span>AI 管家</span>
-    </button>
+    <el-tooltip content="AI 助手" placement="left" :show-after="120" :offset="14"
+      :disabled="open || launcherDragging" :popper-style="{ zIndex: launcherZIndex + 1 }">
+      <button ref="launcher" type="button" class="concierge-launch"
+        :class="{ 'is-dragging': launcherDragging, 'is-positioned': launcherPosition !== null }"
+        :style="launcherStyle" :aria-expanded="open" aria-label="AI 助手"
+        aria-description="点击打开，沿右侧拖动调整位置"
+        @pointerdown="startLauncherDrag" @keydown="moveLauncherByKey" @click="openFromLauncher">
+        <svg class="concierge-launch__icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M10.5 2c.4 4.4 3.1 7.1 7.5 7.5-4.4.4-7.1 3.1-7.5 7.5-.4-4.4-3.1-7.1-7.5-7.5 4.4-.4 7.1-3.1 7.5-7.5Z" />
+          <path d="M18 13.2c.24 2.6 1.8 4.16 4.4 4.4-2.6.24-4.16 1.8-4.4 4.4-.24-2.6-1.8-4.16-4.4-4.4 2.6-.24 4.16-1.8 4.4-4.4Z" />
+        </svg>
+      </button>
+    </el-tooltip>
   </Teleport>
   <el-drawer
     v-model="open"
@@ -662,9 +671,10 @@ function onComposerKey(event) {
               <button v-if="turn.link" type="button" class="concierge-link" @click="navigate(turn.link.path)">
                 {{ turn.link.label }}
               </button>
-              <p v-if="turn.citations?.length" class="concierge-source">
-                引用知识库：{{ turn.citations.map(item => item.title).filter(Boolean).join('、') || '来源标题暂不可用' }}
-              </p>
+              <el-tooltip v-if="turn.citations?.length" placement="top" :show-after="150"
+                :content="citationTitles(turn.citations)">
+                <p class="concierge-source">引用知识库：{{ citationTitles(turn.citations) }}</p>
+              </el-tooltip>
               <div v-for="table in turn.tables" :key="table.blockId" class="concierge-results">
                 <div class="concierge-results__heading">
                   <strong>{{ table.title }}</strong>
@@ -779,23 +789,23 @@ function onComposerKey(event) {
   z-index: v-bind(launcherZIndex);
   inset-inline-end: max(20px, env(safe-area-inset-right));
   inset-block-end: max(var(--concierge-launch-gap), env(safe-area-inset-bottom));
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 0 15px;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  padding: 0;
   border: 1px solid var(--color-ai);
-  border-radius: var(--radius-full);
+  border-radius: 50%;
   background: var(--color-ai);
   color: var(--color-on-primary);
   box-shadow: var(--shadow-md);
-  font: inherit;
-  font-weight: 600;
   cursor: grab;
+  transition: background-color .16s ease, box-shadow .16s ease;
   touch-action: none;
   user-select: none;
-  white-space: nowrap;
 }
+
+.concierge-launch__icon { width: 24px; height: 24px; fill: currentColor; }
 
 .concierge-launch.is-dragging { cursor: grabbing; }
 .concierge-launch.is-positioned {
@@ -818,7 +828,7 @@ function onComposerKey(event) {
 
 :global(.concierge-drawer .el-drawer__body) { padding: 0; overflow: hidden; }
 
-.concierge-panel { position: relative; display: flex; flex-direction: column; height: 100%; color: var(--color-text-1); }
+.concierge-panel { position: relative; display: flex; flex-direction: column; height: 100%; color: var(--color-text-1); container-type: inline-size; }
 .concierge-resize {
   position: absolute;
   z-index: 2;
@@ -867,7 +877,17 @@ function onComposerKey(event) {
 .concierge-answer { min-width: 0; overflow-wrap: anywhere; }
 .concierge-targets { list-style: none; margin: 0; padding: 0; }
 .concierge-targets li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.5rem 0; }
-.concierge-source { margin: 6px 0; color: var(--color-text-2); font-size: .8125rem; }
+/* 引用超过抽屉宽度三分之二时省略，完整引用由悬停浮窗展示 */
+.concierge-source {
+  margin: 6px 0;
+  max-width: 66.67%;
+  max-width: min(66.67cqw, 100%);
+  overflow: hidden;
+  color: var(--color-text-2);
+  font-size: .8125rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .concierge-alert { margin: 0; padding: 7px 12px; background: var(--color-danger-soft); color: var(--color-danger-strong); font-size: .875rem; }
 .concierge-link { min-height: 28px; padding: 0 1px; border: 0; background: transparent; color: var(--color-link); text-align: start; font: inherit; cursor: pointer; }
 .concierge-link:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
