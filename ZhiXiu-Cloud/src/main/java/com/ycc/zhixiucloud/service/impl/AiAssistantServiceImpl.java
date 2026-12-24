@@ -2,8 +2,10 @@ package com.ycc.zhixiucloud.service.impl;
 
 import cn.hutool.json.JSONUtil;
 import com.ycc.zhixiucloud.ai.AiStreamRetry;
+import com.ycc.zhixiucloud.ai.DraftJsonStream;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.ycc.zhixiucloud.ai.KnowledgeCitationVerifier;
+import com.ycc.zhixiucloud.ai.KnowledgeQueryPlanner;
 import com.ycc.zhixiucloud.ai.KnowledgeSearchService;
 import com.ycc.zhixiucloud.entity.RepairKnowledge;
 import com.ycc.zhixiucloud.mapper.RepairKnowledgeMapper;
@@ -64,6 +66,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -119,6 +122,12 @@ public class AiAssistantServiceImpl implements AiAssistantService {
 
     /** 从草稿消息创建时间起计算，查看和继续聊天不续期 */
     private static final Duration DRAFT_VALIDITY = Duration.ofMinutes(15);
+
+    /** 草稿流式抽取的独立预算：上游再慢也不会占用整个 SSE 超时窗口 */
+    private static final Duration DRAFT_STREAM_BUDGET = Duration.ofSeconds(25);
+
+    /** 草稿字段前缀的推送最小间隔，前端据此前缀逐字填入 */
+    private static final long FORM_PUSH_INTERVAL_MILLIS = 100L;
 
     /** RAG 检索条数 */
     private static final int RAG_TOPK = 5;
@@ -205,6 +214,11 @@ public class AiAssistantServiceImpl implements AiAssistantService {
             - affectScope：1 本户、2 本层、3 整栋；无法判断取 1。
             - safetyFlag：只能从 涉电、涉水、涉气、高空 中选择，多项用英文逗号连接；没有就留空。
             - deviceInfo：对话中提到的品牌、型号或设备规格；没有提到就留空，禁止臆测。
+
+            输出格式：只输出一个 JSON 对象，不要 Markdown 代码围栏，不要任何解释文字，键名固定：
+            {"categoryId": 数字或 null, "categoryPath": "父类型 > 子类型", "title": "…", "description": "…",
+             "urgency": 1, "faultDuration": "…", "affectScope": 1, "safetyFlag": "涉电,涉水", "deviceInfo": "…"}
+            没有内容的字段用空字符串或 null，不要省略键，也不要输出 JSON 之外的任何字符。
             """;
 
     private final AiChatSessionMapper sessionMapper;
@@ -232,6 +246,7 @@ public class AiAssistantServiceImpl implements AiAssistantService {
     /** 向量库可能未装配（AI 未启用） */
     private final KnowledgeSearchService knowledgeSearch;
     private final KnowledgeCitationVerifier citationVerifier;
+    private final KnowledgeQueryPlanner queryPlanner;
     private final RepairKnowledgeMapper knowledgeMapper;
 
     /** SSE 专用线程池，Bean 名 sseExecutor */
@@ -656,7 +671,10 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         }
 
         sendEvent(emitter, "intent", Map.of("intent", INTENT_FILL_FORM));
-        AiFormDraft draft = extractDraft(session.getId(), null);
+        // 先推一帧空字段，前端立刻显示「正在整理」的草稿骨架，避免长时间空白
+        sendEvent(emitter, "form", Map.of("fields", Map.of()));
+        AiFormDraft draft = extractDraftStreaming(session.getId(), null,
+                fields -> sendEvent(emitter, "form", Map.of("fields", fields)));
         List<String> filled = filledSlots(draft);
         List<String> missing = missingSlots(draft);
         sendEvent(emitter, "slot", Map.of("filled", filled, "missing", missing));
@@ -747,38 +765,103 @@ public class AiAssistantServiceImpl implements AiAssistantService {
      * @return 校验后的工单草稿
      */
     private AiFormDraft extractDraft(Long sessionId, String answer) {
+        return extractDraftStreaming(sessionId, answer, fields -> { });
+    }
+
+    /**
+     * 流式提取工单草稿。
+     *
+     * <p>模型输出按分片到达，字段一闭合就回调给调用方推送前端，用户不必等到整段生成完；
+     * 整轮受 {@link #DRAFT_STREAM_BUDGET} 约束，超时会保留已完成的字段并用规则补齐，
+     * 因此不会再把 120 秒的 SSE 窗口耗尽。</p>
+     *
+     * @param sessionId 会话 ID
+     * @param answer    本轮刚生成、尚未落库的助手回答，可为 null
+     * @param onFields  已完成字段的回调，用于逐字段推送
+     * @return 校验后的草稿；模型不可用或失败时为规则兜底结果
+     */
+    private AiFormDraft extractDraftStreaming(Long sessionId, String answer,
+                                              Consumer<Map<String, String>> onFields) {
         // 拼接完整对话上下文：历史消息 + 本轮回答
         String conversation = conversationText(sessionId, answer);
-        // 规则兜底只使用用户陈述，助手的排查建议不作为故障事实。
+        // 规则兜底只使用用户陈述，助手的排查建议不作为故障事实
         String userText = aggregateUserText(sessionId);
-        // 延迟获取对话客户端，AI 未启用时为空
         ChatClient chatClient = chatClientProvider.getIfAvailable();
-        // 有模型时走结构化提取
         if (chatClient != null) {
-            // 模型调用与解析都可能失败，失败不能影响本轮回答
+            DraftJsonStream stream = new DraftJsonStream(objectMapper);
+            String system = buildDraftSystemPrompt();
+            String prompt = buildDraftPrompt(conversation);
             try {
-                // 让模型按工单字段输出结构化结果
-                AiFormDraft draft = chatClient.prompt()
-                        // 注入抽取规则与可选类型清单
-                        .system(buildDraftSystemPrompt())
-                        // 注入完整对话
-                        .user(buildDraftPrompt(conversation))
-                        // 结构化输出为草稿对象
-                        .call()
-                        .entity(AiFormDraft.class);
-                // 拿到结果后统一做字段校验与纠偏
+                // 前缀会随每个分片变化，按固定间隔推送，避免把 SSE 塞满
+                long[] lastPush = {0L};
+                aiStreamRetry.consume(
+                        () -> chatClient.prompt().system(system).user(prompt).stream().content()
+                                .take(DRAFT_STREAM_BUDGET),
+                        delta -> {
+                            stream.accept(delta);
+                            if (!stream.consumeUpdated()) {
+                                return;
+                            }
+                            long now = System.currentTimeMillis();
+                            if (now - lastPush[0] < FORM_PUSH_INTERVAL_MILLIS) {
+                                return;
+                            }
+                            lastPush[0] = now;
+                            onFields.accept(stream.fields());
+                        }, sessionId);
+                // 完整 JSON 优先；流被预算截断时用已完成字段拼一份，交给统一校验补齐
+                AiFormDraft draft = stream.parse();
+                if (draft == null) {
+                    draft = partialDraft(stream.fields());
+                }
                 if (draft != null) {
-                    // 返回校验后的草稿
                     return normalizeDraft(draft, userText);
                 }
-            // 模型异常时记录并降级
             } catch (Exception e) {
                 // 提取失败只影响草稿质量，降级为规则提取
-                log.warn("AI 槽位提取失败，降级为规则提取：sessionId={}", sessionId, e);
+                log.warn("AI 槽位流式提取失败，降级为规则提取：sessionId={}", sessionId, e);
             }
         }
         // 无模型或提取失败时用用户陈述做规则兜底，未知信息留待用户补充
         return normalizeDraft(extractDraftByRules(userText), userText);
+    }
+
+    /** 用已完成的字段拼一份草稿，字段不全会由 normalizeDraft 统一补齐。 */
+    private AiFormDraft partialDraft(Map<String, String> fields) {
+        if (fields.isEmpty()) {
+            return null;
+        }
+        AiFormDraft draft = new AiFormDraft();
+        draft.setCategoryId(parseLong(fields.get("categoryId")));
+        draft.setCategoryPath(textOrNull(fields.get("categoryPath")));
+        draft.setTitle(textOrNull(fields.get("title")));
+        draft.setDescription(textOrNull(fields.get("description")));
+        draft.setUrgency(parseInteger(fields.get("urgency")));
+        draft.setFaultDuration(textOrNull(fields.get("faultDuration")));
+        draft.setAffectScope(parseInteger(fields.get("affectScope")));
+        draft.setSafetyFlag(textOrNull(fields.get("safetyFlag")));
+        draft.setDeviceInfo(textOrNull(fields.get("deviceInfo")));
+        return draft;
+    }
+
+    private static String textOrNull(String value) {
+        return StringUtils.hasText(value) ? value : null;
+    }
+
+    private static Long parseLong(String value) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static Integer parseInteger(String value) {
+        Long parsed = parseLong(value);
+        return parsed == null ? null : parsed.intValue();
     }
 
     /**
@@ -1239,7 +1322,7 @@ public class AiAssistantServiceImpl implements AiAssistantService {
             return List.of();
         }
         try {
-            return knowledgeSearch.search(abbreviate(query, RAG_QUERY_MAX_CHARS), RAG_TOPK);
+            return knowledgeSearch.search(queryPlanner.plan(abbreviate(query, RAG_QUERY_MAX_CHARS)), RAG_TOPK);
         } catch (Exception e) {
             log.debug("维修助手知识检索未完成：{}", e.getClass().getSimpleName());
             return List.of();

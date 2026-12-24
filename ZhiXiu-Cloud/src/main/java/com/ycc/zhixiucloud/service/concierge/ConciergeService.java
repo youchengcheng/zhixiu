@@ -2,6 +2,7 @@ package com.ycc.zhixiucloud.service.concierge;
 
 import com.ycc.zhixiucloud.ai.AiStreamRetry;
 import com.ycc.zhixiucloud.ai.KnowledgeCitationVerifier;
+import com.ycc.zhixiucloud.ai.KnowledgeQueryPlanner;
 import com.ycc.zhixiucloud.ai.KnowledgeSearchService;
 import com.ycc.zhixiucloud.common.constant.RedisKeys;
 import com.ycc.zhixiucloud.common.exception.BizException;
@@ -73,6 +74,7 @@ public class ConciergeService {
     private final ConciergeQueries queries;
     private final RedissonClient redis;
     private final KnowledgeSearchService knowledge;
+    private final KnowledgeQueryPlanner queryPlanner;
     private final KnowledgeCitationVerifier verifier;
     private final ObjectProvider<ChatClient> chatClients;
     private final AiStreamRetry streamRetry;
@@ -396,7 +398,7 @@ public class ConciergeService {
 
     private List<Document> retrieve(String content) {
         try {
-            return knowledge.search(content, 5);
+            return knowledge.search(queryPlanner.plan(content), 5);
         } catch (Exception e) {
             log.debug("管家知识检索暂不可用", e);
             return List.of();

@@ -15,6 +15,7 @@ import org.springframework.util.StringUtils;
 
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -130,6 +131,33 @@ public class KnowledgeSearchService {
                 .limit(topK)
                 .map(chunk -> withCurrentKnowledge(chunk, knowledge.get(KnowledgeChunks.knowledgeId(chunk)), pgvector))
                 .toList();
+    }
+
+    /**
+     * 多条检索词分别检索后合并，保证多主题提问能覆盖不同知识条目。
+     *
+     * <p>单条检索词直接复用单路检索；多条时按检索词数量分摊条数，
+     * 合并后按分片 ID 去重，上限随检索词数量放宽，避免又退化成只召回一个主题。</p>
+     *
+     * @param queries 检索词，来自提问拆分
+     * @param topK    期望返回的分片条数
+     * @return 去重后的分片，可能为空
+     */
+    public List<Document> search(List<String> queries, int topK) {
+        if (queries == null || queries.isEmpty()) {
+            return List.of();
+        }
+        if (queries.size() == 1) {
+            return search(queries.get(0), topK);
+        }
+        int perQuery = Math.max(2, (topK + queries.size() - 1) / queries.size());
+        Map<String, Document> merged = new LinkedHashMap<>();
+        for (String query : queries) {
+            for (Document document : search(query, perQuery)) {
+                merged.putIfAbsent(document.getId(), document);
+            }
+        }
+        return merged.values().stream().limit(Math.max(topK, (long) perQuery * queries.size())).toList();
     }
 
     private double normalizedScore(double score, boolean pgvector) {
