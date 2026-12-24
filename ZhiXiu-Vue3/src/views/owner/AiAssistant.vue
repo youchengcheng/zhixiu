@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ChatLineSquare, Check, CircleClose, CopyDocument, Delete, Document, Plus, Promotion } from '@element-plus/icons-vue'
@@ -50,6 +50,13 @@ const streamCitations = ref([])
 const streamCitationItems = ref([])
 const streamSlots = ref({ filled: [], missing: [] })
 const streamSessionId = ref('')
+// 草稿字段逐字填入：每 50ms 向目标值推进 2 个字符
+const FORM_TYPE_INTERVAL = 50
+const FORM_TYPE_STEP = 2
+// 后端最新推送的字段目标值，输入框按固定速度追逐目标
+const formTargets = ref({})
+let formTimer = null
+let pendingDraftPayload = null
 let abortStream = null
 let streamVersion = 0
 let disposed = false
@@ -63,6 +70,19 @@ let compactQuery = null
 
 function syncCompactLayout() {
   compactLayout.value = compactQuery.matches
+}
+
+// 输入框宽度变化后重算自适应高度：Element Plus 只在值变化时测量，
+// 若按过渡中的窄宽度换行算到最大行数，宽度恢复后高度不会回退。
+const composerRef = ref(null)
+let composerObserver = null
+let composerWidth = 0
+
+function syncComposerHeight() {
+  const width = composerRef.value?.$el?.clientWidth || 0
+  if (!width || width === composerWidth) return
+  composerWidth = width
+  composerRef.value?.resizeTextarea?.()
 }
 
 const listRef = ref(null)
@@ -96,6 +116,7 @@ const urgencyOptions = dictOptions(URGENCY)
 const scopeOptions = dictOptions(AFFECT_SCOPE)
 const slotLabels = {
   categoryId: '报修类型',
+  title: '工单标题',
   description: '故障描述',
   urgency: '紧急程度',
   affectScope: '影响范围',
@@ -138,7 +159,9 @@ const draftSeconds = computed(() =>
   draft.value ? Math.max(0, Math.ceil((draftDeadline.value - clockNow.value) / 1000)) : 0
 )
 const hasValidDraft = computed(() => Boolean(draft.value) && draftSeconds.value > 0 && sessionResolved.value === 0)
-const draftExpired = computed(() => Boolean(draft.value) && draftSeconds.value === 0)
+// 整理中：占位草稿已弹出面板，但正式草稿（含 draftId）还没返回
+const draftPreparing = computed(() => Boolean(draft.value) && !draft.value.draftId)
+const draftExpired = computed(() => Boolean(draft.value?.draftId) && draftSeconds.value === 0)
 const hasRepairAnswer = computed(() =>
   ['TROUBLESHOOT', 'FILL_FORM'].includes(latestAnswer.value?.intent)
 )
@@ -238,6 +261,7 @@ function resetConversation(preserveStream = false) {
   messages.value = []
   sessionResolved.value = 0
   submittedOrder.value = null
+  resetFormStream()
   clearCurrentDraft()
   if (!preserveStream) resetStreamState()
 }
@@ -384,12 +408,16 @@ function onStreamEvent(eventName, data, sessionId) {
     case 'slot':
       streamSlots.value = { filled: data?.filled || [], missing: data?.missing || [] }
       break
+    case 'form':
+      // 草稿字段逐条到达：直接写入右侧草稿表单，正式 draft 事件到达后解锁
+      if (isActiveSession) applyFormFields(data?.fields)
+      break
     case 'followup':
       if (data?.question) streamText.value += '\n\n' + data.question
       if (isActiveSession) scrollToBottom()
       break
     case 'draft':
-      if (isActiveSession) applyDraft(data)
+      if (isActiveSession) receiveDraft(data)
       break
     case 'done':
       finalizeStream(data, sessionId)
@@ -433,6 +461,11 @@ function finalizeStream(data, sessionId) {
     else if (data.hasDraft === false && draft.value) draftDeadline.value = 0
   }
   resetStreamState()
+  // 没有正式草稿就停止填充并收起占位面板；拿到草稿则等队列排空后由 unlockPendingDraft 解锁
+  if (!pendingDraftPayload) {
+    resetFormStream()
+    if (isActiveSession && draftPreparing.value) clearCurrentDraft()
+  }
   if (isActiveSession) scrollToBottom()
   if (!listedSession) ensureSessionListed(sessionId)
 }
@@ -442,6 +475,8 @@ async function failStream(error, sessionId) {
   streamVersion += 1
   abortStream?.()
   resetStreamState()
+  resetFormStream()
+  if (draftPreparing.value) clearCurrentDraft()
   ElMessage.error(error?.message || '智能助手暂时不可用，请稍后重试')
   await recoverConversation(sessionId)
 }
@@ -451,6 +486,7 @@ function startStream(action, content = '', messageId) {
   const sessionId = activeSessionId.value
   const version = ++streamVersion
   resetStreamState()
+  resetFormStream()
   streaming.value = true
   streamAction.value = action
   streamSessionId.value = sessionId
@@ -540,6 +576,8 @@ function stopStream() {
     })
   }
   resetStreamState()
+  resetFormStream()
+  if (draftPreparing.value) clearCurrentDraft()
   scrollToBottom()
   ensureSessionListed(sessionId)
 }
@@ -548,6 +586,130 @@ function onComposerKeydown(event) {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && canSend.value) {
     event.preventDefault()
     sendMessage()
+  }
+}
+
+/**
+ * 接收后端推送的字段快照。
+ *
+ * 后端会把仍在生成的字段按前缀推过来，这里只更新「目标值」，
+ * 由定时器按固定速度把每个输入框追到目标，从而做到框内逐字填入。
+ *
+ * @param {object} fields 字段名到当前文本的映射
+ */
+function applyFormFields(fields) {
+  // 只在本次草稿生成过程中接收字段，避免结束后的残余事件覆盖已生成的草稿
+  if (!fields || !streaming.value) return
+  let changed = false
+  Object.entries(fields).forEach(([key, value]) => {
+    if (value == null) return
+    const text = String(value)
+    if (formTargets.value[key] === text) return
+    formTargets.value[key] = text
+    changed = true
+  })
+  if (!changed) return
+  ensureDraftPanel()
+  startFormTyping()
+}
+
+/** 首个字段到达时建立占位草稿并弹出面板。 */
+function ensureDraftPanel() {
+  if (!draft.value || draft.value.draftId) {
+    draft.value = { draftId: null, form: {}, expiresIn: 0 }
+    draftDeadline.value = 0
+    Object.assign(draftForm, {
+      categoryId: '',
+      title: '',
+      description: '',
+      urgency: 2,
+      faultDuration: '',
+      affectScope: 1,
+      safetyFlag: '',
+      deviceInfo: ''
+    })
+  }
+  draftOpen.value = true
+}
+
+/** 逐字推进的文本字段，数字与类型 ID 不参与打字。 */
+const FORM_TEXT_FIELDS = ['title', 'categoryPath', 'description', 'faultDuration', 'deviceInfo', 'safetyFlag']
+
+function startFormTyping() {
+  if (formTimer) return
+  formTimer = window.setInterval(typeFormStep, FORM_TYPE_INTERVAL)
+}
+
+function stopFormTyping() {
+  if (formTimer) {
+    window.clearInterval(formTimer)
+    formTimer = null
+  }
+}
+
+/** 每一拍把各输入框向目标值推进一小段，追平后停止并解锁草稿。 */
+function typeFormStep() {
+  let typing = false
+  FORM_TEXT_FIELDS.forEach((key) => {
+    const target = formTargets.value[key]
+    if (target == null) return
+    const current = currentFieldValue(key)
+    if (current === target) return
+    typing = true
+    // 目标值被改写（不再是当前值的前缀）时直接替换，避免逐字回退
+    writeFormField(key, target.startsWith(current)
+      ? target.slice(0, current.length + FORM_TYPE_STEP)
+      : target)
+  })
+  const urgency = Number(formTargets.value.urgency)
+  if (urgency >= 1 && urgency <= 4) writeFormField('urgency', urgency)
+  const affectScope = Number(formTargets.value.affectScope)
+  if (affectScope >= 1 && affectScope <= 3) writeFormField('affectScope', affectScope)
+  if (!typing) {
+    stopFormTyping()
+    unlockPendingDraft()
+  }
+}
+
+/** 表单当前展示值。 */
+function currentFieldValue(key) {
+  if (key === 'categoryPath') return String(draft.value?.form?.categoryPath || '')
+  const value = draftForm[key]
+  return value == null ? '' : String(value)
+}
+
+function writeFormField(key, value) {
+  if (key === 'categoryPath') {
+    draft.value.form = { ...(draft.value?.form || {}), categoryPath: value }
+    return
+  }
+  if (key in draftForm) draftForm[key] = value
+}
+
+/** 全部追平后，若正式草稿已到就解锁表单。 */
+function unlockPendingDraft() {
+  if (!pendingDraftPayload) return
+  const payload = pendingDraftPayload
+  pendingDraftPayload = null
+  applyDraft(payload)
+}
+
+/** 清空逐字填入状态：切会话、失败或中断时调用。 */
+function resetFormStream() {
+  stopFormTyping()
+  formTargets.value = {}
+  pendingDraftPayload = null
+}
+
+/** 正式草稿到达：仍在逐字填入时先记下，追平后再解锁。 */
+function receiveDraft(payload) {
+  if (!payload?.draftId) return
+  pendingDraftPayload = payload
+  // 合并最终值，未填完的字符继续按节奏补上
+  applyFormFields(payload.form)
+  if (!formTimer) {
+    pendingDraftPayload = null
+    applyDraft(payload)
   }
 }
 
@@ -667,6 +829,8 @@ onMounted(async () => {
   syncCompactLayout()
   compactQuery.addEventListener('change', syncCompactLayout)
   clockTimer = setInterval(() => { clockNow.value = Date.now() }, 1000)
+  composerObserver = new ResizeObserver(syncComposerHeight)
+  if (composerRef.value?.$el) composerObserver.observe(composerRef.value.$el)
   await Promise.allSettled([loadSessions(), loadReferenceData()])
   if (disposed) return
   const requested = typeof route.query.sessionId === 'string' ? route.query.sessionId : ''
@@ -678,18 +842,28 @@ onActivated(() => {
   scrollToBottom()
 })
 
+// 输入框在「已解决」提示与输入区之间切换时会重新挂载，需要重新接上宽度监听
+watch(composerRef, (instance) => {
+  const el = instance?.$el
+  composerObserver?.disconnect()
+  composerWidth = 0
+  if (el && composerObserver) composerObserver.observe(el)
+})
+
 onBeforeUnmount(() => {
   disposed = true
   streamVersion += 1
   abortStream?.()
+  stopFormTyping()
   clearInterval(clockTimer)
   if (copyTimer) window.clearTimeout(copyTimer)
+  composerObserver?.disconnect()
   compactQuery?.removeEventListener('change', syncCompactLayout)
 })
 </script>
 
 <template>
-  <div class="layout-page ai-page" @keydown.esc="historyOpen = false">
+  <div class="layout-page ai-page" :class="{ 'is-draft-open': draftOpen && Boolean(draft) }" @keydown.esc="historyOpen = false">
     <div class="ai-layout" :class="{ 'has-draft': draftOpen && Boolean(draft) }">
       <button
         v-if="historyOpen"
@@ -713,7 +887,6 @@ onBeforeUnmount(() => {
 
         <header class="ai-panel__head">
           <span class="ai-panel__title">会话</span>
-          <span class="ai-panel__count text-mono">{{ visibleSessions.length }}</span>
         </header>
 
         <div id="ai-history" class="ai-sessions__body">
@@ -738,7 +911,7 @@ onBeforeUnmount(() => {
               :popper-style="{
                 background: 'var(--color-bg-card)',
                 color: 'var(--color-text-1)',
-                border: '1px solid var(--color-border)',
+                border: 'none',
                 boxShadow: 'var(--shadow-sm)',
                 padding: '6px 10px',
                 borderRadius: 'var(--radius-sm)',
@@ -821,7 +994,8 @@ onBeforeUnmount(() => {
 
         <div ref="listRef" class="ai-chat__list" role="region" aria-label="对话消息" tabindex="0">
           <!-- 切换会话时淡出旧内容、淡入新内容，避免硬切 -->
-          <Transition name="ai-chat-switch" mode="out-in">
+          <!-- out-in 切换时旧内容先离场，消息树插入后再定位到底部，避免停在对话开头 -->
+          <Transition name="ai-chat-switch" mode="out-in" @enter="scrollToBottom" @after-enter="scrollToBottom">
             <AppSkeleton v-if="messagesLoading" key="loading" variant="detail" :rows="4" />
 
             <EmptyState
@@ -911,6 +1085,7 @@ onBeforeUnmount(() => {
           <template v-else>
             <div class="ai-composer__row">
               <el-input
+                ref="composerRef"
                 v-model="input"
                 class="ai-composer__input"
                 aria-label="描述故障现象"
@@ -953,7 +1128,10 @@ onBeforeUnmount(() => {
 
         <div class="ai-draft__body">
           <p class="ai-draft__tip" :class="{ 'is-expired': draftExpired }">
-            {{ draftExpired ? '草稿已过期，请在最新回答下重新生成。' : '草稿保留 15 分钟，剩余 ' + draftCountdown + '。请核对信息并补充必填项，确认后才会正式报修。' }}
+            {{ draftPreparing
+              ? 'AI 正在整理草稿，字段会依次填入；整理完成前暂时无法编辑和提交。'
+              : draftExpired ? '草稿已过期，请在最新回答下重新生成。'
+                : '草稿保留 15 分钟，剩余 ' + draftCountdown + '。请核对信息并补充必填项，确认后才会正式报修。' }}
           </p>
 
           <el-form label-position="top" size="default" :disabled="busy || !hasValidDraft">
@@ -1062,6 +1240,13 @@ onBeforeUnmount(() => {
   :global(.app-shell.app-shell--owner .layout-page.ai-page) {
     padding-top: 14px;
     padding-bottom: 9.6px;
+    transition: max-width var(--dur-base) var(--ease-out);
+  }
+
+  /* 展开工单草稿时整页按比例放大到窗口宽度的 90%，并保持居中 */
+  :global(.app-shell.app-shell--owner .layout-page.ai-page.is-draft-open) {
+    width: 90vw;
+    max-width: 90vw;
   }
 }
 
@@ -1077,6 +1262,13 @@ onBeforeUnmount(() => {
 /* 草稿卡展开时多占一列 */
 .ai-layout.has-draft {
   grid-template-columns: 220px minmax(0, 1fr) 320px;
+}
+
+/* 聊天窗口边框取分隔线与常规边框之间的中间色，比默认淡一档又不过分隐形 */
+.ai-sessions,
+.ai-chat,
+.ai-draft {
+  border-color: color-mix(in srgb, var(--color-border) 55%, var(--color-divider));
 }
 
 .ai-panel__head {
@@ -1097,7 +1289,6 @@ onBeforeUnmount(() => {
   color: var(--color-text-1);
 }
 
-.ai-panel__count,
 .ai-panel__hint {
   font-size: var(--fs-xs);
   color: var(--color-text-3);
