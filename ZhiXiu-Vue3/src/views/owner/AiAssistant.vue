@@ -2,7 +2,7 @@
 import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ChatLineSquare, CircleClose, Delete, Document, Plus, Promotion } from '@element-plus/icons-vue'
+import { ChatLineSquare, Check, CircleClose, CopyDocument, Delete, Document, Plus, Promotion } from '@element-plus/icons-vue'
 import ChatBubble from '@/components/ChatBubble.vue'
 import ImageUpload from '@/components/ImageUpload.vue'
 import AppSkeleton from '@/components/AppSkeleton.vue'
@@ -159,6 +159,61 @@ async function scrollToBottom() {
 
 function citationTitles(items) {
   return (items || []).map(item => item.title || '来源标题暂不可用').join('、') || '来源标题暂不可用'
+}
+
+// 复制反馈按消息 ID 记录，短暂展示对勾后恢复图标。
+const copiedKey = ref('')
+let copyTimer = null
+
+/**
+ * 复制一条消息原文。
+ *
+ * Clipboard API 在非安全来源或权限受限时不可用，保留临时 textarea + execCommand 的兼容路径。
+ */
+async function copyMessage(value, key) {
+  const text = String(value || '')
+  if (!text.trim()) return
+  let copied = false
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      copied = true
+    } catch {
+      // 继续尝试兼容方案。
+    }
+  }
+  if (!copied) {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    textarea.style.pointerEvents = 'none'
+    document.body.appendChild(textarea)
+    try {
+      textarea.select()
+      copied = document.execCommand('copy')
+    } finally {
+      textarea.remove()
+    }
+  }
+  if (!copied) {
+    ElMessage.error('复制失败，请选中文字后手动复制')
+    return
+  }
+  copiedKey.value = key
+  if (copyTimer) window.clearTimeout(copyTimer)
+  copyTimer = window.setTimeout(() => {
+    copiedKey.value = ''
+  }, 1600)
+}
+
+// 反馈入口只挂在最新一条可操作回答下。
+function showsFeedback(message) {
+  return sessionResolved.value === 0
+    && !activeStreaming.value
+    && hasRepairAnswer.value
+    && latestAnswer.value?.id === message.id
 }
 
 function resetStreamState() {
@@ -628,6 +683,7 @@ onBeforeUnmount(() => {
   streamVersion += 1
   abortStream?.()
   clearInterval(clockTimer)
+  if (copyTimer) window.clearTimeout(copyTimer)
   compactQuery?.removeEventListener('change', syncCompactLayout)
 })
 </script>
@@ -784,23 +840,39 @@ onBeforeUnmount(() => {
                 :time="message.createTime"
                 :name="userStore.displayName"
               >
-                <div v-if="message.citations" class="ai-citations">
-                  {{ message.citationsVerified ? '引用知识库' : '历史引用（未经核验）' }}：{{ citationTitles(message.citationItems) }}
+                <!-- 复制按钮与引用、反馈标识同一行，避免多段文字各占一行 -->
+                <div v-if="message.content" class="ai-message-bar">
+                  <button
+                    class="ai-copy"
+                    type="button"
+                    :aria-label="copiedKey === message.id ? '已复制' : '复制内容'"
+                    :title="copiedKey === message.id ? '已复制' : '复制内容'"
+                    @click="copyMessage(message.content, message.id)"
+                  >
+                    <el-icon>
+                      <Check v-if="copiedKey === message.id" />
+                      <CopyDocument v-else />
+                    </el-icon>
+                  </button>
+                  <el-tooltip v-if="message.citations" placement="top" :show-after="150"
+                    :content="citationTitles(message.citationItems)">
+                    <p class="ai-citations ai-citations--truncate">
+                      {{ message.citationsVerified ? '引用知识库' : '历史引用（未经核验）' }}：{{ citationTitles(message.citationItems) }}
+                    </p>
+                  </el-tooltip>
+                  <p v-if="showsFeedback(message)" class="ai-answer-actions__label">问题是否已解决？</p>
                 </div>
-                <p v-if="message.incomplete" class="ai-answer-actions__label">回答已停止，补充信息后可继续咨询。</p>
-                <div v-if="sessionResolved === 0 && !activeStreaming && hasRepairAnswer && latestAnswer?.id === message.id" class="ai-answer-actions">
-                  <p class="ai-answer-actions__label">问题是否已解决？</p>
-                  <div class="ai-answer-actions__buttons">
-                    <el-button size="small" :disabled="busy" @click="onAnswerAction('RESOLVED')">
-                      已解决
-                    </el-button>
-                    <el-button size="small" :disabled="busy" @click="onAnswerAction('UNRESOLVED')">
-                      未解决，继续排查
-                    </el-button>
-                    <el-button v-if="canGenerateDraft" size="small" type="primary" plain :icon="Document" :disabled="busy" @click="onAnswerAction('GENERATE_DRAFT')">
-                      生成工单草稿
-                    </el-button>
-                  </div>
+                <p v-if="message.incomplete" class="ai-answer-hint">回答已停止，补充信息后可继续咨询。</p>
+                <div v-if="showsFeedback(message)" class="ai-answer-actions__buttons">
+                  <el-button size="small" :disabled="busy" @click="onAnswerAction('RESOLVED')">
+                    已解决
+                  </el-button>
+                  <el-button size="small" :disabled="busy" @click="onAnswerAction('UNRESOLVED')">
+                    未解决，继续排查
+                  </el-button>
+                  <el-button v-if="canGenerateDraft" size="small" type="primary" plain :icon="Document" :disabled="busy" @click="onAnswerAction('GENERATE_DRAFT')">
+                    生成工单草稿
+                  </el-button>
                 </div>
               </ChatBubble>
 
@@ -812,9 +884,12 @@ onBeforeUnmount(() => {
                 :loading="true"
                 :name="userStore.displayName"
               >
-                <div v-if="streamCitations.length" class="ai-citations">
-                  {{ streamCitationItems.length ? '引用知识库' : '引用（未经核验）' }}：{{ citationTitles(streamCitationItems) }}
-                </div>
+                <el-tooltip v-if="streamCitations.length" placement="top" :show-after="150"
+                  :content="citationTitles(streamCitationItems)">
+                  <div class="ai-citations ai-citations--truncate">
+                    {{ streamCitationItems.length ? '引用知识库' : '引用（未经核验）' }}：{{ citationTitles(streamCitationItems) }}
+                  </div>
+                </el-tooltip>
                 <div v-if="streamSlots.missing.length" class="ai-citations">
                   待补充：{{ missingSlotLabels.join('、') }}
                 </div>
@@ -1221,6 +1296,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
+  /* 供引用行按对话窗口宽度取 2/3 做省略判断 */
+  container-type: inline-size;
 }
 
 .ai-chat-switch-enter-active {
@@ -1251,14 +1328,52 @@ onBeforeUnmount(() => {
   color: var(--color-text-3);
 }
 
-.ai-citations {
-  margin-top: var(--space-2);
-  padding: 2px var(--space-2);
+/* 消息底部操作行：复制按钮、引用来源、反馈标识共用一行 */
+.ai-message-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.ai-copy {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
   border-radius: var(--radius-xs);
-  background: var(--color-bg-card);
-  border: 1px solid var(--color-border);
-  font-size: var(--fs-xs);
+  background: transparent;
   color: var(--color-text-3);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.ai-copy:hover {
+  background: var(--color-bg-hover);
+  color: var(--color-text-1);
+}
+
+/* 引用来源是纯文本说明，不加边框，避免与气泡边框叠加成双层框 */
+.ai-citations {
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-base);
+  color: var(--color-text-3);
+}
+
+/* 超过对话窗口三分之二时省略，完整引用由悬停浮窗展示 */
+.ai-citations--truncate {
+  max-width: 66.67%;
+  max-width: min(66.67cqw, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ai-composer {
@@ -1310,13 +1425,17 @@ onBeforeUnmount(() => {
   display: none;
 }
 
-/* 最新回答的反馈与草稿入口 */
-.ai-answer-actions {
-  margin-top: var(--space-2);
+/* 最新回答的反馈标识与按钮：标识在操作行内，按钮紧随其下 */
+.ai-answer-actions__label {
+  margin: 0;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  color: var(--color-text-1);
+  white-space: nowrap;
 }
 
-.ai-answer-actions__label {
-  margin-block: var(--space-2) var(--space-1);
+.ai-answer-hint {
+  margin: 0;
   font-size: var(--fs-xs);
   color: var(--color-text-2);
 }
@@ -1325,6 +1444,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+  margin-top: var(--space-2);
 }
 
 .ai-answer-actions__buttons :deep(.el-button + .el-button) {
