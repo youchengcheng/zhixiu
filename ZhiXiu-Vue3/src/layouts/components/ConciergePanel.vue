@@ -559,16 +559,70 @@ function onComposerKey(event) {
 
 <template>
   <Teleport to="body">
-    <el-tooltip content="AI 助手" placement="left" :show-after="120" :offset="14"
+    <el-tooltip content="AI 管家" placement="left" :show-after="120" :offset="14" effect="light"
       :disabled="open || launcherDragging" :popper-style="{ zIndex: launcherZIndex + 1 }">
       <button ref="launcher" type="button" class="concierge-launch"
         :class="{ 'is-dragging': launcherDragging, 'is-positioned': launcherPosition !== null }"
-        :style="launcherStyle" :aria-expanded="open" aria-label="AI 助手"
+        :style="launcherStyle" :aria-expanded="open" aria-label="AI 管家"
         aria-description="点击打开，沿右侧拖动调整位置"
         @pointerdown="startLauncherDrag" @keydown="moveLauncherByKey" @click="openFromLauncher">
         <svg class="concierge-launch__icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M10.5 2c.4 4.4 3.1 7.1 7.5 7.5-4.4.4-7.1 3.1-7.5 7.5-.4-4.4-3.1-7.1-7.5-7.5 4.4-.4 7.1-3.1 7.5-7.5Z" />
-          <path d="M18 13.2c.24 2.6 1.8 4.16 4.4 4.4-2.6.24-4.16 1.8-4.4 4.4-.24-2.6-1.8-4.16-4.4-4.4 2.6-.24 4.16-1.8 4.4-4.4Z" />
+          <!-- 整体水平镜像，让小羊头朝左 -->
+          <g transform="translate(24 0) scale(-1 1)">
+          <!-- 按参考图复刻的大羊毛黑脸小羊：吃草、奔跑、睡觉三种动作 -->
+          <g class="doll__sheep">
+            <g class="doll__legs doll__legs--back">
+              <rect x="12.7" y="17.4" width="1" height="4.6" rx=".5" />
+              <rect x="14.5" y="17.4" width="1" height="4.6" rx=".5" />
+            </g>
+            <g class="doll__legs doll__legs--front">
+              <rect x="5.9" y="17.4" width="1" height="4.6" rx=".5" />
+              <rect x="7.7" y="17.4" width="1" height="4.6" rx=".5" />
+            </g>
+            <!-- 羊毛下方的柔和阴影层，偏移后由上层露出边缘 -->
+            <g class="doll__wool-shade" transform="translate(.3 .4)">
+              <circle cx="10.2" cy="10.8" r="5.4" />
+              <circle cx="10.2" cy="6" r="2.2" />
+              <circle cx="14" cy="7.6" r="2.2" />
+              <circle cx="15.6" cy="11.4" r="2.2" />
+              <circle cx="15.3" cy="13.2" r="2.2" />
+              <circle cx="13.1" cy="15.8" r="2.2" />
+              <circle cx="10.2" cy="16.8" r="2.2" />
+              <circle cx="7.3" cy="15.8" r="2.2" />
+              <circle cx="5.1" cy="13.2" r="2.2" />
+              <circle cx="6.4" cy="7.6" r="2.2" />
+            </g>
+            <g class="doll__wool">
+              <circle cx="10.2" cy="10.8" r="5.4" />
+              <circle cx="10.2" cy="6" r="2.2" />
+              <circle cx="14" cy="7.6" r="2.2" />
+              <circle cx="15.6" cy="11.4" r="2.2" />
+              <circle cx="15.3" cy="13.2" r="2.2" />
+              <circle cx="13.1" cy="15.8" r="2.2" />
+              <circle cx="10.2" cy="16.8" r="2.2" />
+              <circle cx="7.3" cy="15.8" r="2.2" />
+              <circle cx="5.1" cy="13.2" r="2.2" />
+              <circle cx="6.4" cy="7.6" r="2.2" />
+            </g>
+            <g class="doll__head">
+              <ellipse class="doll__ear" cx="14.9" cy="6.4" rx="1.9" ry=".75" transform="rotate(-35 14.9 6.4)" />
+              <ellipse class="doll__ear" cx="20.2" cy="8.4" rx="1.8" ry=".7" transform="rotate(28 20.2 8.4)" />
+              <ellipse class="doll__head-body" cx="17.6" cy="7.8" rx="2.9" ry="2.7" />
+              <ellipse class="doll__head-light" cx="16.7" cy="7" rx="1.8" ry="1.5" />
+              <g class="doll__eyes">
+                <circle cx="17.2" cy="7.2" r=".48" />
+                <circle cx="19" cy="7.5" r=".44" />
+              </g>
+              <path class="doll__nose" d="M18.1 8.4v.8M17.5 9.2h1.2" />
+            </g>
+          </g>
+          <!-- 睡觉时飘起的 Z -->
+          <path class="doll__zzz" d="M2.4 2.2h2.2l-2.2 2.6h2.2" />
+          <!-- 草地画在最上层，让羊腿自然踩进草丛 -->
+          <path class="doll__meadow-deep" d="M0 24c1.8-1.7 4.4-2.6 7.2-2.6 3.3 0 5.4.8 6.6 1.3 1.2-1 3.4-1.6 6-1.6 2.7 0 4.6.6 5.8 1.7V24H0Z" />
+          <path class="doll__meadow" d="M0 24c1.6-2.2 3.9-3.3 6.8-3.3 3.2 0 5.2.9 6.4 1.6 1.1-1.2 3.3-2.1 6-2.1 3.2 0 4.8 1.2 4.8 3.8V24H0Z" />
+          <path class="doll__blade" d="M4.4 20.4q-.9-1.8.4-3.1M6.6 20.7q.7-1.6.1-2.8M17.4 20.1q-.5-1.5.6-2.6M19.6 20.4q-.4-1.4.6-2.4" />
+          </g>
         </svg>
       </button>
     </el-tooltip>
@@ -791,23 +845,158 @@ function onComposerKey(event) {
   inset-block-end: max(var(--concierge-launch-gap), env(safe-area-inset-bottom));
   display: grid;
   place-items: center;
-  width: 52px;
-  height: 52px;
+  width: 44px;
+  height: 44px;
   padding: 0;
-  border: 1px solid var(--color-ai);
-  border-radius: 50%;
-  background: var(--color-ai);
-  color: var(--color-on-primary);
-  box-shadow: var(--shadow-md);
+  /* 只保留玩偶轮廓本身，去掉圆形底板与边框。 */
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ai);
   cursor: grab;
-  transition: background-color .16s ease, box-shadow .16s ease;
+  transition: color .16s ease, filter .16s ease;
   touch-action: none;
   user-select: none;
 }
 
-.concierge-launch__icon { width: 24px; height: 24px; fill: currentColor; }
+.concierge-launch__icon {
+  width: 40px;
+  height: 40px;
+  /* 按参考图取色：暖白羊毛、近黑羊头、橄榄黄绿草地 */
+  --sheep-wool: #f8f2e4;
+  --sheep-wool-shade: #e6dac4;
+  --sheep-ink: #2b2a2f;
+  --sheep-ink-light: #3a3940;
+  --sheep-nose: #8b857b;
+  --sheep-eye: #fffdf8;
+  --sheep-grass: #b3b159;
+  --sheep-grass-deep: #9c9a48;
+  --sheep-blade: #7e7c36;
+}
+.concierge-launch__icon .doll__wool circle { fill: var(--sheep-wool); }
+.concierge-launch__icon .doll__wool-shade circle { fill: var(--sheep-wool-shade); }
+.concierge-launch__icon .doll__legs rect { fill: var(--sheep-ink); }
+.concierge-launch__icon .doll__head-body { fill: var(--sheep-ink); }
+.concierge-launch__icon .doll__head-light { fill: var(--sheep-ink-light); }
+.concierge-launch__icon .doll__ear { fill: var(--sheep-ink); }
+.concierge-launch__icon .doll__eyes circle { fill: var(--sheep-eye); }
+/* 黑色羊脸上用浅灰细线勾出鼻梁与小嘴 */
+.concierge-launch__icon .doll__nose {
+  fill: none;
+  stroke: var(--sheep-nose);
+  stroke-width: .5;
+  stroke-linecap: round;
+}
+.concierge-launch__icon .doll__meadow { fill: var(--sheep-grass); }
+.concierge-launch__icon .doll__meadow-deep { fill: var(--sheep-grass-deep); }
+.concierge-launch__icon .doll__blade {
+  fill: none;
+  stroke: var(--sheep-blade);
+  stroke-width: .8;
+  stroke-linecap: round;
+}
+/* 睡觉的 Z 默认隐藏，由动画在睡觉阶段淡入 */
+.concierge-launch__icon .doll__zzz {
+  fill: none;
+  stroke: var(--p-info);
+  stroke-width: .9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+}
 
+/* 9 秒一轮：低头吃草、抬腿奔跑、趴着睡觉 */
+.concierge-launch__icon .doll__sheep {
+  animation: sheep-body 9s ease-in-out infinite;
+}
+/* 头部绕脖子点转动，低头吃草时凑向草地 */
+.concierge-launch__icon .doll__head {
+  transform-origin: 15.8px 9.8px;
+  animation: sheep-head 9s ease-in-out infinite;
+}
+.concierge-launch__icon .doll__eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: sheep-eyes 9s ease-in-out infinite;
+}
+.concierge-launch__icon .doll__legs {
+  animation-duration: 9s;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+.concierge-launch__icon .doll__legs--front { transform-origin: 7.3px 17.4px; animation-name: sheep-legs-front; }
+.concierge-launch__icon .doll__legs--back { transform-origin: 14.1px 17.4px; animation-name: sheep-legs-back; }
+.concierge-launch__icon .doll__zzz {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: sheep-zzz 9s ease-in-out infinite;
+}
+
+@keyframes sheep-body {
+  0%, 33% { transform: translateY(.8px); }
+  36% { transform: translateY(-2.4px); }
+  40% { transform: translateY(.2px); }
+  44% { transform: translateY(-2.4px); }
+  48% { transform: translateY(.2px); }
+  52% { transform: translateY(-2.4px); }
+  56% { transform: translateY(.2px); }
+  60% { transform: translateY(-2.4px); }
+  66% { transform: translateY(.2px); }
+  72%, 96% { transform: translateY(1.5px); }
+  100% { transform: translateY(.8px); }
+}
+
+/* 低头吃草时头部向草地转动并小幅度咀嚼，睡觉时头略下垂 */
+@keyframes sheep-head {
+  0% { transform: rotate(0deg); }
+  6% { transform: rotate(42deg); }
+  13% { transform: rotate(34deg); }
+  20% { transform: rotate(42deg); }
+  27% { transform: rotate(34deg); }
+  33% { transform: rotate(0deg); }
+  40%, 60% { transform: rotate(-4deg); }
+  67% { transform: rotate(0deg); }
+  74%, 96% { transform: rotate(10deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes sheep-eyes {
+  0%, 70% { transform: scaleY(1); }
+  74%, 96% { transform: scaleY(.1); }
+  100% { transform: scaleY(1); }
+}
+
+@keyframes sheep-legs-front {
+  0%, 34% { transform: rotate(0deg); }
+  38% { transform: rotate(18deg); }
+  44% { transform: rotate(-18deg); }
+  50% { transform: rotate(18deg); }
+  56% { transform: rotate(-18deg); }
+  62% { transform: rotate(18deg); }
+  66%, 100% { transform: rotate(0deg); }
+}
+
+@keyframes sheep-legs-back {
+  0%, 34% { transform: rotate(0deg); }
+  38% { transform: rotate(-18deg); }
+  44% { transform: rotate(18deg); }
+  50% { transform: rotate(-18deg); }
+  56% { transform: rotate(18deg); }
+  62% { transform: rotate(-18deg); }
+  66%, 100% { transform: rotate(0deg); }
+}
+
+@keyframes sheep-zzz {
+  0%, 68% { opacity: 0; transform: translate(-1px, 3px); }
+  74% { opacity: 1; transform: translate(0, 0); }
+  88% { opacity: 1; transform: translate(1px, -3px); }
+  96% { opacity: 0; transform: translate(1px, -5px); }
+  100% { opacity: 0; transform: translate(-1px, 3px); }
+}
+
+/* 拖动调整位置时暂停羊的动作，避免手势期间画面跳动。 */
 .concierge-launch.is-dragging { cursor: grabbing; }
+.concierge-launch.is-dragging .concierge-launch__icon * { animation-play-state: paused; }
 .concierge-launch.is-positioned {
   /* 在可视区域内恢复拖动位置，同时避开移动设备的上下安全区。 */
   inset-block-start: clamp(
@@ -818,7 +1007,9 @@ function onComposerKey(event) {
   inset-block-end: auto;
 }
 
-.concierge-launch:hover, .concierge-send:hover:not(:disabled) { background: var(--color-ai-hover); }
+/* 悬停做轻微明暗变化作为反馈，不打断小羊的动作。 */
+.concierge-launch:hover { filter: brightness(.94); }
+.concierge-send:hover:not(:disabled) { background: var(--color-ai-hover); }
 
 :global(.concierge-drawer.el-drawer) {
   height: var(--concierge-height, 100%);
@@ -915,9 +1106,27 @@ function onComposerKey(event) {
 .concierge-panel button:focus-visible, .concierge-launch:focus-visible, .concierge-table-scroll:focus-visible { outline: 2px solid var(--color-ai); outline-offset: 2px; }
 
 @media (max-width: 640px) {
-  .concierge-launch { --concierge-launch-gap: 12px; inset-inline-end: max(12px, env(safe-area-inset-right)); }
+  /* 手机端进一步缩小透明轮廓的点击区域与图标。 */
+  .concierge-launch {
+    --concierge-launch-gap: 12px;
+    inset-inline-end: max(12px, env(safe-area-inset-right));
+    width: 40px;
+    height: 40px;
+  }
+  .concierge-launch__icon { width: 32px; height: 32px; }
   .concierge-heading, .concierge-messages, .concierge-history { padding-inline: 12px; }
   .concierge-heading { padding-top: max(12px, env(safe-area-inset-top)); padding-bottom: 9px; }
   .concierge-footer { padding-inline: 12px; }
+}
+
+/* 尊重系统的减少动态效果设置，关闭小羊的全部动作。 */
+@media (prefers-reduced-motion: reduce) {
+  .concierge-launch__icon .doll__sheep,
+  .concierge-launch__icon .doll__head,
+  .concierge-launch__icon .doll__eyes,
+  .concierge-launch__icon .doll__legs,
+  .concierge-launch__icon .doll__zzz {
+    animation: none;
+  }
 }
 </style>
