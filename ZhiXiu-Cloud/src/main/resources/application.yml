@@ -14,9 +14,9 @@ spring:
   application:
     # 应用名，用于日志、监控等服务标识
     name: ZhiXiu-Cloud
-  # dev = 开发连接串；local = 本机密钥覆盖层（该文件不提交，缺失不影响启动）
+  # prod = 服务器连接串；dev = 本机连接串；local = 本机密钥覆盖层（该文件不提交，缺失不影响启动）
   profiles:
-    active: ${SPRING_PROFILES_ACTIVE:dev,local}
+    active: ${SPRING_PROFILES_ACTIVE:prod,local}
   servlet:
     multipart:
       # 单个上传文件大小上限（报修/完工图片），单位 MB

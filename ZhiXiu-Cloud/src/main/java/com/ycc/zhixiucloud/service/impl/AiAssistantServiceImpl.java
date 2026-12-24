@@ -121,7 +121,7 @@ public class AiAssistantServiceImpl implements AiAssistantService {
     private static final Duration DRAFT_VALIDITY = Duration.ofMinutes(15);
 
     /** RAG 检索条数 */
-    private static final int RAG_TOPK = 3;
+    private static final int RAG_TOPK = 5;
 
     /** 注入模型的最近对话条数 */
     private static final int HISTORY_LIMIT = 10;
@@ -1270,8 +1270,8 @@ public class AiAssistantServiceImpl implements AiAssistantService {
         builder.append("\n\n【报修类型列表】\n").append(categoryNames());
         // 有命中才注入知识条目
         if (!documents.isEmpty()) {
-            builder.append("\n\n若答案采用了下方来源的具体处置步骤，在正文中附上一条单行 Markdown 引文（用 > 开头）。")
-                    .append("引文须逐字摘录同一片段中至少 24 个字的连续原句。只摘录支持本轮建议的具体段落。");
+            builder.append("\n\n若答案采用了下方来源的具体处置步骤，可在正文中为每篇采用的来源各附一条单行 Markdown 引文（用 > 开头）。")
+                    .append("每条引文须逐字摘录同一片段中至少 24 个字的连续原句，最多 5 条；只摘录支持本轮建议的具体段落。");
             // 注入检索命中的知识条目
             builder.append("\n\n【知识库检索结果】\n");
             // 逐条拼接标题与正文
