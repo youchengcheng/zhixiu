@@ -18,6 +18,8 @@ import {
 import { listMyProperties } from '@/api/property'
 import { getCategoryTree } from '@/api/category'
 import { chatStream } from '@/utils/sse'
+import { createFrameBuffer } from '@/utils/streamBuffer'
+import { buildThinkingPhrases } from '@/utils/thinking'
 import { useUserStore } from '@/stores/user'
 import { AFFECT_SCOPE, SAFETY_FLAGS, URGENCY, dictOptions } from '@/utils/dict'
 import { formatDateTime } from '@/utils/format'
@@ -50,6 +52,20 @@ const streamCitations = ref([])
 const streamCitationItems = ref([])
 const streamSlots = ref({ filled: [], missing: [] })
 const streamSessionId = ref('')
+// 流式分片先累积在普通变量里，按帧写入 streamText；
+// 每个分片都直接写会让整段 Markdown 反复全量解析并重建 DOM，肉眼就是卡顿
+let streamTextValue = ''
+const streamBuffer = createFrameBuffer((text) => {
+  streamText.value = text
+  // 每帧最多跟随一次滚动，避免每个分片各触发一次布局
+  if (streaming.value && streamSessionId.value === activeSessionId.value) scrollToBottom()
+})
+// 等待首字时轮换的思考文案：按本次提问动态生成，整理草稿走固定流程
+const streamQuestion = ref('')
+const pendingPhrases = computed(() => buildThinkingPhrases(
+  streamQuestion.value,
+  streamAction.value === 'GENERATE_DRAFT' ? 'draft' : 'chat'
+))
 // 草稿字段逐字填入：每 50ms 向目标值推进 2 个字符
 const FORM_TYPE_INTERVAL = 50
 const FORM_TYPE_STEP = 2
@@ -242,12 +258,16 @@ function showsFeedback(message) {
 function resetStreamState() {
   streaming.value = false
   streamAction.value = ''
+  // 先丢弃未刷新的分片，再清空展示文本
+  streamBuffer.dispose()
+  streamTextValue = ''
   streamText.value = ''
   streamIntent.value = ''
   streamCitations.value = []
   streamCitationItems.value = []
   streamSlots.value = { filled: [], missing: [] }
   streamSessionId.value = ''
+  streamQuestion.value = ''
   abortStream = null
 }
 
@@ -395,8 +415,9 @@ function onStreamEvent(eventName, data, sessionId) {
   const isActiveSession = sessionId === activeSessionId.value
   switch (eventName) {
     case 'message':
-      streamText.value += data?.delta || ''
-      if (isActiveSession) scrollToBottom()
+      // 只累积完整文本，真正的写入由按帧缓冲统一完成
+      streamTextValue += data?.delta || ''
+      streamBuffer.set(streamTextValue)
       break
     case 'intent':
       streamIntent.value = data?.intent || ''
@@ -413,13 +434,17 @@ function onStreamEvent(eventName, data, sessionId) {
       if (isActiveSession) applyFormFields(data?.fields)
       break
     case 'followup':
-      if (data?.question) streamText.value += '\n\n' + data.question
-      if (isActiveSession) scrollToBottom()
+      if (data?.question) {
+        streamTextValue += '\n\n' + data.question
+        streamBuffer.set(streamTextValue)
+      }
       break
     case 'draft':
       if (isActiveSession) receiveDraft(data)
       break
     case 'done':
+      // 收尾前补上最后一帧，否则最终文本可能少最后几个字
+      streamBuffer.flush()
       finalizeStream(data, sessionId)
       break
     case 'error':
@@ -490,6 +515,8 @@ function startStream(action, content = '', messageId) {
   streaming.value = true
   streamAction.value = action
   streamSessionId.value = sessionId
+  // 记录本次提问，思考文案据此描述「正在理解什么」
+  streamQuestion.value = action === 'GENERATE_DRAFT' ? '' : content
   if (action === 'CHAT' || action === 'UNRESOLVED') {
     messages.value.push({
       id: 'local-' + Date.now() + '-u',
@@ -565,6 +592,8 @@ function stopStream() {
   const sessionId = streamSessionId.value
   streamVersion += 1
   abortStream?.()
+  // 手动停止前先写入未刷新的分片，保留已生成的内容
+  streamBuffer.flush()
   const content = streamText.value.trim()
   if (content) {
     messages.value.push({
@@ -1013,10 +1042,16 @@ onBeforeUnmount(() => {
                 :content="message.content"
                 :time="message.createTime"
                 :name="userStore.displayName"
+                v-slot="{ time }"
               >
-                <!-- 复制按钮与引用、反馈标识同一行，避免多段文字各占一行 -->
-                <div v-if="message.content" class="ai-message-bar">
+                <!-- 用户提问：时间在复制按钮左边；AI：时间紧跟复制按钮或引用文件名右侧 -->
+                <div
+                  v-if="message.content || message.citations || showsFeedback(message)"
+                  class="ai-message-bar"
+                >
+                  <span v-if="message.sender === 'USER' && time" class="ai-message-time text-mono">{{ time }}</span>
                   <button
+                    v-if="message.content"
                     class="ai-copy"
                     type="button"
                     :aria-label="copiedKey === message.id ? '已复制' : '复制内容'"
@@ -1034,6 +1069,7 @@ onBeforeUnmount(() => {
                       {{ message.citationsVerified ? '引用知识库' : '历史引用（未经核验）' }}：{{ citationTitles(message.citationItems) }}
                     </p>
                   </el-tooltip>
+                  <span v-if="message.sender !== 'USER' && time" class="ai-message-time text-mono">{{ time }}</span>
                   <p v-if="showsFeedback(message)" class="ai-answer-actions__label">问题是否已解决？</p>
                 </div>
                 <p v-if="message.incomplete" class="ai-answer-hint">回答已停止，补充信息后可继续咨询。</p>
@@ -1050,12 +1086,13 @@ onBeforeUnmount(() => {
                 </div>
               </ChatBubble>
 
-              <!-- 正在生成的回答：无内容时显示打字动画，有内容时尾部带光标 -->
+              <!-- 正在生成的回答：无内容时显示思考文案，有内容时尾部带光标 -->
               <ChatBubble
                 v-if="activeStreaming && streamAction !== 'RESOLVED'"
                 sender="AI"
                 :content="streamText"
                 :loading="true"
+                :pending-phrases="pendingPhrases"
                 :name="userStore.displayName"
               >
                 <el-tooltip v-if="streamCitations.length" placement="top" :show-after="150"
@@ -1519,13 +1556,22 @@ onBeforeUnmount(() => {
   color: var(--color-text-3);
 }
 
-/* 消息底部操作行：复制按钮、引用来源、反馈标识共用一行 */
+/* 消息底部操作行：复制按钮、引用来源、时间、反馈标识共用一行 */
 .ai-message-bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
   min-width: 0;
+  /* 与气泡正文同宽，长引用不会撑出气泡 */
+  max-width: 78%;
+}
+
+/* 消息时间：用户提问在复制按钮左边，AI 紧跟复制按钮或引用文件名右侧，间隔统一由行内 gap 控制 */
+.ai-message-time {
+  font-size: var(--fs-xs);
+  color: var(--color-text-3);
+  white-space: nowrap;
 }
 
 .ai-copy {

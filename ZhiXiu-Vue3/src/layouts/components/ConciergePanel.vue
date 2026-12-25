@@ -3,7 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'v
 import { useRouter } from 'vue-router'
 import { ArrowUp, Check, Clock, Close, CopyDocument, Plus } from '@element-plus/icons-vue'
 import MarkdownView from '@/components/MarkdownView.vue'
+import ThinkingHint from '@/components/ThinkingHint.vue'
 import ConciergeOperationCard from './ConciergeOperationCard.vue'
+import { createFrameBuffer } from '@/utils/streamBuffer'
 import {
   createConciergeSession, fetchConciergeOperation, fetchConciergeTable, listConciergeHistory,
   listConciergeSessions, selectConciergeOperation, confirmConciergeOperation, streamConciergeChat
@@ -36,8 +38,14 @@ const viewportTop = ref(0)
 const viewportWidth = ref(0)
 const narrow = ref(false)
 const preferredDrawerWidth = ref(480)
-const launcherPosition = ref(null)
+// 吸附边：仅取 left / right，null 表示仍使用默认的右下角。
+const launcherEdge = ref(null)
+// 沿吸附边的位置比例，0~1，窗口尺寸变化后仍能还原到相近位置。
+const launcherRatio = ref(null)
+// 拖动过程中的临时像素坐标，松手后用于计算吸附边。
+const launcherDragPoint = ref(null)
 const launcherHeight = ref(52)
+const launcherWidth = ref(44)
 const launcherDragging = ref(false)
 const minimumDrawerWidth = 360
 const tablePreviewSize = 3
@@ -59,23 +67,38 @@ const drawerWidth = computed(() => clamp(preferredDrawerWidth.value, minimumDraw
 const drawerStyle = computed(() => narrow.value && viewportHeight.value
   ? { '--concierge-height': viewportHeight.value + 'px', '--concierge-top': viewportTop.value + 'px' }
   : {})
-const launcherBounds = computed(() => {
-  const gap = narrow.value ? 12 : 20
-  const top = viewportTop.value + gap
-  return {
-    top,
-    travel: Math.max(0, viewportHeight.value - launcherHeight.value - gap * 2)
-  }
-})
+// 图标与可视区域边缘的留白，移动端收紧。
+function launcherGap() {
+  return narrow.value ? 12 : 20
+}
+
+/** 按吸附边与沿线比例，算出图标左上角的像素坐标（只支持左右两侧）。 */
+function launcherPlacement(edge, ratio) {
+  const gap = launcherGap()
+  const free = clamp(ratio, 0, 1)
+  const start = viewportTop.value + gap
+  // 沿边可移动的距离，窗口过小时退化为 0，避免出现负值。
+  const travelY = Math.max(0, viewportHeight.value - launcherHeight.value - gap * 2)
+  const top = start + free * travelY
+  if (edge === 'left') return { left: gap, top }
+  // 默认停在右边缘。
+  return { left: viewportWidth.value - launcherWidth.value - gap, top }
+}
+
 const launcherStyle = computed(() => {
-  if (launcherPosition.value === null) return {}
-  const { top, travel } = launcherBounds.value
+  // 拖动中直接跟随指针，不做吸附，保证跟手。
+  if (launcherDragPoint.value) {
+    const { left, top } = launcherDragPoint.value
+    return { left: `${left}px`, top: `${top}px`, insetInlineEnd: 'auto', insetBlockEnd: 'auto' }
+  }
+  if (!launcherEdge.value || launcherRatio.value === null) return {}
+  const point = launcherPlacement(launcherEdge.value, launcherRatio.value)
   return {
-    '--concierge-launch-top': `${top + launcherPosition.value * travel}px`,
-    '--concierge-viewport-start': `${viewportTop.value}px`,
-    '--concierge-launch-max': `${viewportTop.value + viewportHeight.value - launcherHeight.value}px`
+    left: `${point.left}px`, top: `${point.top}px`, insetInlineEnd: 'auto', insetBlockEnd: 'auto'
   }
 })
+// 气泡方向跟随吸附边，始终朝屏幕内侧弹出。
+const launcherTooltipPlacement = computed(() => launcherEdge.value === 'left' ? 'right' : 'left')
 const choices = computed(() => {
   const roleChoice = {
     OWNER: '哪些工单已经完成？',
@@ -92,6 +115,7 @@ function syncViewport() {
   viewportHeight.value = window.visualViewport?.height || window.innerHeight
   viewportTop.value = window.visualViewport?.offsetTop || 0
   launcherHeight.value = launcher.value?.offsetHeight || launcherHeight.value
+  launcherWidth.value = launcher.value?.offsetWidth || launcherWidth.value
 }
 
 onMounted(() => {
@@ -99,7 +123,14 @@ onMounted(() => {
   try {
     const saved = JSON.parse(window.localStorage.getItem(layoutStorageKey))
     if (Number.isFinite(saved?.width)) preferredDrawerWidth.value = Math.max(minimumDrawerWidth, saved.width)
-    if (Number.isFinite(saved?.position)) launcherPosition.value = clamp(saved.position, 0, 1)
+    if (Number.isFinite(saved?.ratio) && (saved?.edge === 'left' || saved?.edge === 'right')) {
+      launcherEdge.value = saved.edge
+      launcherRatio.value = clamp(saved.ratio, 0, 1)
+    } else if (Number.isFinite(saved?.position)) {
+      // 兼容早期只记录「右边缘纵向比例」的数据。
+      launcherEdge.value = 'right'
+      launcherRatio.value = clamp(saved.position, 0, 1)
+    }
   } catch {
     // 存储不可用或记录损坏时，使用默认宽度和右下角位置。
   }
@@ -135,7 +166,7 @@ function citationTitles(items) {
 function saveLayout() {
   try {
     window.localStorage.setItem(layoutStorageKey, JSON.stringify({
-      width: preferredDrawerWidth.value, position: launcherPosition.value
+      width: preferredDrawerWidth.value, edge: launcherEdge.value, ratio: launcherRatio.value
     }))
   } catch {
     // 本轮页面仍可调整，浏览器禁用存储时无需中断交互。
@@ -186,26 +217,44 @@ function resizeDrawerByKey(event) {
 function startLauncherDrag(event) {
   if (!event.isPrimary || event.button !== 0) return
   const button = event.currentTarget
-  launcherHeight.value = button.offsetHeight
-  launcherDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, top: button.getBoundingClientRect().top }
+  const rect = button.getBoundingClientRect()
+  launcherHeight.value = rect.height || launcherHeight.value
+  launcherWidth.value = rect.width || launcherWidth.value
+  // 记录按下时的实际像素位置，拖动中直接用指针位移跟随。
+  launcherDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top }
   suppressLauncherClick = false
   button.setPointerCapture(event.pointerId)
 }
 
 function moveLauncher(event) {
   if (launcherDrag?.id !== event.pointerId) return
+  const dx = event.clientX - launcherDrag.x
   const dy = event.clientY - launcherDrag.y
-  // 保留轻触容差。超过阈值后即使横向拖动，也只沿右边缘调整高度。
-  if (!launcherDragging.value && Math.hypot(event.clientX - launcherDrag.x, dy) < 5) return
+  // 保留轻触容差，未超过阈值不算拖动，也不会吞掉点击。
+  if (!launcherDragging.value && Math.hypot(dx, dy) < 5) return
   launcherDragging.value = true
-  setLauncherTop(launcherDrag.top + dy)
+  // 拖动过程中自由跟随指针，仅限制在可视区域内。
+  const gap = launcherGap()
+  const maxLeft = Math.max(gap, viewportWidth.value - launcherWidth.value - gap)
+  const maxTop = Math.max(viewportTop.value + gap,
+    viewportTop.value + viewportHeight.value - launcherHeight.value - gap)
+  launcherDragPoint.value = {
+    left: clamp(launcherDrag.left + dx, gap, maxLeft),
+    top: clamp(launcherDrag.top + dy, viewportTop.value + gap, maxTop)
+  }
 }
 
-function setLauncherTop(top) {
-  const bounds = launcherBounds.value
-  if (!bounds.travel) return
-  // 保存的是可移动范围内的比例，窗口变高或变矮时仍能恢复到相近位置。
-  launcherPosition.value = clamp((top - bounds.top) / bounds.travel, 0, 1)
+/** 松手后吸附到左右中距离较近的一侧，并记录纵向比例。 */
+function snapLauncher(left, top) {
+  const gap = launcherGap()
+  const start = viewportTop.value
+  const centerX = left + launcherWidth.value / 2
+  // 只比较左右两侧的横向距离，纵向始终自由。
+  const edge = centerX <= viewportWidth.value / 2 ? 'left' : 'right'
+  const travel = viewportHeight.value - launcherHeight.value - gap * 2
+  const offset = top - start - gap
+  launcherEdge.value = edge
+  launcherRatio.value = travel > 0 ? clamp(offset / travel, 0, 1) : 0
 }
 
 function finishLauncherDrag(event) {
@@ -213,14 +262,30 @@ function finishLauncherDrag(event) {
   launcherDrag = null
   if (!launcherDragging.value) return
   launcherDragging.value = false
+  // 松手瞬间吸附：即使拖到屏幕中央，也会弹回最近的边线。
+  if (launcherDragPoint.value) {
+    snapLauncher(launcherDragPoint.value.left, launcherDragPoint.value.top)
+  }
+  launcherDragPoint.value = null
   suppressLauncherClick = true
   saveLayout()
 }
 
 function moveLauncherByKey(event) {
+  // 只支持沿左右边缘上下移动，其他方向键不响应。
   if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+  // 尚未吸附过时从默认的右下角起步，按键后切到右边缘。
+  if (!launcherEdge.value || launcherRatio.value === null) {
+    launcherEdge.value = 'right'
+    launcherRatio.value = 1
+  }
   event.preventDefault()
-  setLauncherTop(event.currentTarget.getBoundingClientRect().top + (event.key === 'ArrowUp' ? -36 : 36))
+  const gap = launcherGap()
+  const travel = viewportHeight.value - launcherHeight.value - gap * 2
+  if (travel <= 0) return
+  // 每次按键移动 36px，换算成沿边的比例。
+  const step = (event.key === 'ArrowUp' ? -36 : 36) / travel
+  launcherRatio.value = clamp(launcherRatio.value + step, 0, 1)
   saveLayout()
 }
 
@@ -405,9 +470,23 @@ function run(turn, operationRequest = null) {
   turn.link = null
   turn.error = ''
   turn.operationError = ''
+  // 完整回答先累积在普通变量里，按帧写入 turn.answer；
+  // 每个分片都直接写会让整段 Markdown 反复全量解析并重建 DOM，输出就会一顿一顿
+  let answerText = ''
+  const answerBuffer = createFrameBuffer((text) => {
+    turn.answer = text
+    // 文本真正变化后再跟随滚动，避免每个分片各触发一次布局
+    scrollToEnd()
+  })
   let complete = false
   const finish = (error) => {
-    if (activeRun !== turn) return
+    // 旧回合的迟到收尾只清理缓冲，不把内容写回已经切换的对话
+    if (activeRun !== turn) {
+      answerBuffer.dispose()
+      return
+    }
+    // 收尾前补上尚未写入的分片，避免结尾少字
+    answerBuffer.flush()
     if (!complete) {
       const message = error?.message || '连接中断，可以重试这条消息'
       if (selecting) {
@@ -428,7 +507,12 @@ function run(turn, operationRequest = null) {
     onEvent(event, data) {
       // 旧请求的迟到事件不得覆盖当前回合。摘要和表格根据不同事件分别更新。
       if (activeRun !== turn) return
-      if (event === 'message') turn.answer += data.delta || ''
+      if (event === 'message') {
+        // 分片只累积，写入和滚动都交给按帧缓冲统一处理
+        answerText += data.delta || ''
+        answerBuffer.set(answerText)
+        return
+      }
       if (event === 'table') {
         // 一次回答可能包含多个查询块。blockId 用于识别同一张表的迟到事件或重试事件。
         const blockId = data.blockId || `block-${turn.tables.length + 1}`
@@ -559,12 +643,12 @@ function onComposerKey(event) {
 
 <template>
   <Teleport to="body">
-    <el-tooltip content="AI 管家" placement="left" :show-after="120" :offset="14" effect="light"
+    <el-tooltip content="AI 管家" :placement="launcherTooltipPlacement" :show-after="120" :offset="14" effect="light"
       :disabled="open || launcherDragging" :popper-style="{ zIndex: launcherZIndex + 1 }">
       <button ref="launcher" type="button" class="concierge-launch"
-        :class="{ 'is-dragging': launcherDragging, 'is-positioned': launcherPosition !== null }"
+        :class="{ 'is-dragging': launcherDragging }"
         :style="launcherStyle" :aria-expanded="open" aria-label="AI 管家"
-        aria-description="点击打开，沿右侧拖动调整位置"
+        aria-description="点击打开，拖动后会自动吸附到屏幕左右两侧"
         @pointerdown="startLauncherDrag" @keydown="moveLauncherByKey" @click="openFromLauncher">
         <svg class="concierge-launch__icon" viewBox="0 0 24 24" aria-hidden="true">
           <!-- 整体水平镜像，让小羊头朝左 -->
@@ -707,7 +791,7 @@ function onComposerKey(event) {
               </div>
             </div>
             <div class="concierge-answer">
-              <MarkdownView v-if="turn.answer" :content="turn.answer" />
+              <MarkdownView v-if="turn.answer" :content="turn.answer" :streaming="turn.state === 'PENDING'" />
               <div v-if="turn.answer" class="concierge-message-actions">
                 <button type="button" class="concierge-copy"
                   :aria-label="copiedKey === `${turn.requestId}:answer` ? '回复已复制' : '复制回复'"
@@ -715,8 +799,14 @@ function onComposerKey(event) {
                   <el-icon><Check v-if="copiedKey === `${turn.requestId}:answer`" /><CopyDocument v-else /></el-icon>
                 </button>
               </div>
-              <p v-if="turn.state === 'PENDING' && !turn.answer" class="concierge-muted" role="status">
-                {{ busy ? '正在查询…' : '这轮回复尚未完成' }}
+              <!-- 等待首字：按本次提问轮换思考文案，说明当前在理解、查询还是整理 -->
+              <ThinkingHint
+                v-if="turn.state === 'PENDING' && !turn.answer && busy"
+                :question="turn.content"
+                preset="concierge"
+              />
+              <p v-else-if="turn.state === 'PENDING' && !turn.answer" class="concierge-muted" role="status">
+                这轮回复尚未完成
               </p>
               <p v-if="turn.error" class="concierge-alert" role="alert">{{ turn.error }}</p>
               <button v-if="turn.state !== 'COMPLETE' && !busy" type="button" class="concierge-link" @click="run(turn)">
@@ -854,7 +944,9 @@ function onComposerKey(event) {
   background: transparent;
   color: var(--color-ai);
   cursor: grab;
-  transition: color .16s ease, filter .16s ease;
+  /* 位置在松手吸附、窗口变化时缓动回去；拖动期间由 .is-dragging 关闭，保证跟手。 */
+  transition: color .16s ease, filter .16s ease,
+    left .26s cubic-bezier(.22, .61, .36, 1), top .26s cubic-bezier(.22, .61, .36, 1);
   touch-action: none;
   user-select: none;
 }
@@ -995,17 +1087,12 @@ function onComposerKey(event) {
 }
 
 /* 拖动调整位置时暂停羊的动作，避免手势期间画面跳动。 */
-.concierge-launch.is-dragging { cursor: grabbing; }
-.concierge-launch.is-dragging .concierge-launch__icon * { animation-play-state: paused; }
-.concierge-launch.is-positioned {
-  /* 在可视区域内恢复拖动位置，同时避开移动设备的上下安全区。 */
-  inset-block-start: clamp(
-    calc(var(--concierge-viewport-start) + max(var(--concierge-launch-gap), env(safe-area-inset-top))),
-    var(--concierge-launch-top),
-    calc(var(--concierge-launch-max) - max(var(--concierge-launch-gap), env(safe-area-inset-bottom)))
-  );
-  inset-block-end: auto;
+.concierge-launch.is-dragging {
+  cursor: grabbing;
+  /* 拖动中关掉位置过渡，图标像素级跟随指针。 */
+  transition: color .16s ease, filter .16s ease;
 }
+.concierge-launch.is-dragging .concierge-launch__icon * { animation-play-state: paused; }
 
 /* 悬停做轻微明暗变化作为反馈，不打断小羊的动作。 */
 .concierge-launch:hover { filter: brightness(.94); }
@@ -1127,6 +1214,10 @@ function onComposerKey(event) {
   .concierge-launch__icon .doll__legs,
   .concierge-launch__icon .doll__zzz {
     animation: none;
+  }
+  /* 减少动态效果时位置直接落位，不做回弹滑动。 */
+  .concierge-launch {
+    transition: color .16s ease, filter .16s ease;
   }
 }
 </style>
