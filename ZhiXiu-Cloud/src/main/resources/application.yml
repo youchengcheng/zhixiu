@@ -37,8 +37,9 @@ spring:
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
     port: ${RABBITMQ_PORT:5672}
-    username: ${RABBITMQ_USERNAME:youcc}
-    password: ${RABBITMQ_PASSWORD:123456}
+    username: ${RABBITMQ_USERNAME:}
+    # 无默认值：必须由环境变量或 application-local.yml 提供，避免误用弱口令
+    password: ${RABBITMQ_PASSWORD:}
     virtual-host: ${RABBITMQ_VHOST:/}
     publisher-confirm-type: correlated
     publisher-returns: true
