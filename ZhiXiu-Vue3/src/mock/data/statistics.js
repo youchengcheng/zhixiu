@@ -38,13 +38,13 @@ export const categoryDistribution = {
   counts: [312, 268, 176, 104]
 }
 
-/** 16.4 师傅接单排行：覆盖多个师傅，含评分与完工量 */
+/** 16.4 师傅接单排行：字段与接口出参保持一致（workerName / orderCount） */
 export const workerRanking = [
-  { workerId: '55', workerNo: 'WX-2024-0117', realName: '严志勇', finishOrders: 46, avgScore: 4.8, currentLoad: 2 },
-  { workerId: '56', workerNo: 'WX-2024-0121', realName: '罗启明', finishOrders: 41, avgScore: 4.7, currentLoad: 3 },
-  { workerId: '57', workerNo: 'WX-2023-0088', realName: '汤雅琳', finishOrders: 38, avgScore: 4.9, currentLoad: 1 },
-  { workerId: '58', workerNo: 'WX-2025-0032', realName: '师万青', finishOrders: 33, avgScore: 4.6, currentLoad: 4 },
-  { workerId: '59', workerNo: 'WX-2025-0044', realName: '简宁', finishOrders: 29, avgScore: 4.5, currentLoad: 0 }
+  { workerId: '55', workerNo: 'WX-2024-0117', workerName: '严志勇', orderCount: 46, avgScore: 4.8, currentLoad: 2 },
+  { workerId: '56', workerNo: 'WX-2024-0121', workerName: '罗启明', orderCount: 41, avgScore: 4.7, currentLoad: 3 },
+  { workerId: '57', workerNo: 'WX-2023-0088', workerName: '汤雅琳', orderCount: 38, avgScore: 4.9, currentLoad: 1 },
+  { workerId: '58', workerNo: 'WX-2025-0032', workerName: '师万青', orderCount: 33, avgScore: 4.6, currentLoad: 4 },
+  { workerId: '59', workerNo: 'WX-2025-0044', workerName: '简宁', orderCount: 29, avgScore: 4.5, currentLoad: 0 }
 ]
 
 /** 16.5 满意度统计：各评分分布 + 平均分 */

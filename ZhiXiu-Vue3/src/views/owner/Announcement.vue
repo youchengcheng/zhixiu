@@ -48,8 +48,9 @@ async function openDetail(item) {
   detail.value = null
   try {
     detail.value = await getAnnouncementDetail(item.id)
-    // 详情接口会累加阅读量，列表同步刷新一次
-    load()
+    // 详情接口会累加阅读量：只在本地同步这一条的计数，不再整页刷新，避免打开详情时列表跳动
+    const target = rows.value.find((row) => String(row.id) === String(item.id))
+    if (target) target.viewCount = detail.value?.viewCount ?? Number(target.viewCount || 0) + 1
   } catch {
     detail.value = item
   } finally {
@@ -127,7 +128,7 @@ function onSizeChange(value) {
     </SectionCard>
 
     <!-- 详情弹窗 -->
-    <el-dialog v-model="detailVisible" :title="detail?.title || '公告详情'" width="680px">
+    <el-dialog v-model="detailVisible" :title="detail?.title || '公告详情'" width="680px" top="6vh">
       <AppSkeleton v-if="detailLoading" variant="detail" :rows="4" />
       <template v-else-if="detail">
         <div class="notice-detail">

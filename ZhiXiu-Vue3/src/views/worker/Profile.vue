@@ -4,7 +4,6 @@ import { ElMessage } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import SectionCard from '@/components/SectionCard.vue'
 import ImageUpload from '@/components/ImageUpload.vue'
-import LetterAvatar from '@/components/LetterAvatar.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import AppSkeleton from '@/components/AppSkeleton.vue'
 import { changePassword, getProfile, updateProfile } from '@/api/user'
@@ -194,12 +193,7 @@ async function savePassword() {
           <el-form ref="profileFormRef" :model="form" :rules="profileRules" label-position="top">
             <el-form-item label="头像">
               <div class="wprofile-avatar">
-                <!-- 未上传头像时用姓名首字占位，上传后只展示图片，不再重复显示首字 -->
-                <LetterAvatar
-                  v-if="!avatar.length"
-                  :name="form.realName || userStore.displayName"
-                  :size="64"
-                />
+                <!-- 头像区只保留上传控件，不再额外放一个姓名首字圆形占位 -->
                 <div class="wprofile-avatar__uploader">
                   <ImageUpload v-model="avatar" :limit="1" biz-type="avatar" tip="支持 jpg / png，不超过 10MB" />
                 </div>

@@ -144,8 +144,9 @@ const distributionOption = computed(() => {
 const rankingOption = computed(() => {
   const t = chartTokens()
   const axis = axisBase()
-  const names = ranking.value.map((item) => item.realName)
-  const values = ranking.value.map((item) => item.finishOrders)
+  // 排行接口字段为 workerName / orderCount，取错字段会让图表显示 undefined
+  const names = ranking.value.map((item) => item.workerName)
+  const values = ranking.value.map((item) => item.orderCount)
   return {
     tooltip: { ...tooltipBase(), trigger: 'axis', axisPointer: { type: 'shadow' } },
     grid: { left: 4, right: 32, top: 16, bottom: 0, containLabel: true },

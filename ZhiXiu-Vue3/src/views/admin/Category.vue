@@ -191,9 +191,6 @@ async function remove(item) {
             <template #default="{ row }">
               <div class="category-name" :class="{ 'is-primary': String(row.parentId) === '0' }">
                 <span class="category-name__main" :title="row.name">{{ row.name }}</span>
-                <span class="category-name__level">
-                  {{ String(row.parentId) === '0' ? '一级分类' : '二级分类' }}
-                </span>
                 <span v-if="String(row.parentId) === '0'" class="category-name__count">
                   {{ row.children?.length || 0 }} 个子分类
                 </span>
@@ -252,7 +249,6 @@ async function remove(item) {
               >
                 <span class="category-group__title">
                   <span class="category-group__name">{{ group.name }}</span>
-                  <span class="category-name__level">一级分类</span>
                   <span class="category-group__count">{{ group.children?.length || 0 }} 个二级分类</span>
                 </span>
                 <el-icon :class="{ 'is-expanded': expandedIds.has(group.id) }"><ArrowRight /></el-icon>
@@ -283,7 +279,6 @@ async function remove(item) {
               <article v-for="child in group.children || []" :key="child.id" class="category-child">
                 <div class="category-child__heading">
                   <h3>{{ child.name }}</h3>
-                  <span class="category-child__level">二级分类</span>
                 </div>
                 <div class="category-mobile__meta">
                   <span>排序 <span class="tabular">{{ child.sort }}</span></span>
@@ -358,16 +353,6 @@ async function remove(item) {
   white-space: nowrap;
 }
 
-.category-name__level {
-  flex: 0 0 auto;
-  padding: 2px 8px;
-  border-radius: var(--radius-xs);
-  background: var(--color-bg-sunken);
-  color: var(--color-text-2);
-  font-size: var(--fs-xs);
-  line-height: 18px;
-}
-
 .category-name.is-primary .category-name__main {
   font-size: var(--fs-h3);
   font-weight: var(--fw-semibold);
@@ -375,11 +360,6 @@ async function remove(item) {
 
 .category-name.is-primary {
   max-width: calc(100% - 28px);
-}
-
-.category-name.is-primary .category-name__level {
-  background: var(--color-primary);
-  color: var(--color-on-primary);
 }
 
 .category-name__count {
@@ -539,11 +519,6 @@ async function remove(item) {
     font-size: var(--fs-h3);
     font-weight: var(--fw-medium);
     overflow-wrap: anywhere;
-  }
-
-  .category-child__level {
-    color: var(--color-text-3);
-    font-size: var(--fs-xs);
   }
 
   .category-group__empty {

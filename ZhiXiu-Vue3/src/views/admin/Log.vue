@@ -172,8 +172,8 @@ function operatorText(row) {
       />
 
       <template v-else>
-        <el-table :data="rows" style="width: 100%">
-          <el-table-column label="操作记录" min-width="260">
+        <el-table :data="rows" class="alog-table" style="width: 100%">
+          <el-table-column label="操作记录" min-width="140">
             <template #default="{ row }">
               <div class="record-cell">
                 <span class="record-cell__primary">{{ row.action || '未命名操作' }}</span>
@@ -182,25 +182,25 @@ function operatorText(row) {
             </template>
           </el-table-column>
 
-          <el-table-column label="操作人" width="180">
+          <el-table-column label="操作人" min-width="100">
             <template #default="{ row }">
               <span class="alog-operator">{{ operatorText(row) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="请求信息" min-width="360">
+          <el-table-column label="请求信息" min-width="200">
             <template #default="{ row }">
               <div class="record-cell">
                 <span class="alog-url text-mono record-cell__primary">
                   <span v-if="row.method" class="alog-method">{{ row.method }}</span>
-                  {{ row.url || '无接口地址' }}
+                  <span class="alog-url__text">{{ row.url || '无接口地址' }}</span>
                 </span>
                 <span class="record-cell__secondary text-mono">IP {{ row.ip || '-' }}</span>
               </div>
             </template>
           </el-table-column>
 
-          <el-table-column label="执行结果" width="170">
+          <el-table-column label="执行结果" min-width="100">
             <template #default="{ row }">
               <div class="record-cell">
                 <StatusTag :status="row.result ?? 1" :dict="LOG_RESULT" :dot="false" />
@@ -211,13 +211,13 @@ function operatorText(row) {
             </template>
           </el-table-column>
 
-          <el-table-column label="发生时间" width="170">
+          <el-table-column label="发生时间" min-width="120">
             <template #default="{ row }">
               <span class="text-mono alog-time">{{ formatDateTime(row.createTime) }}</span>
             </template>
           </el-table-column>
 
-          <el-table-column label="操作" width="80">
+          <el-table-column label="操作" min-width="64">
             <template #default="{ row }">
               <div class="table-actions">
                 <el-button text type="primary" @click="openDetail(row)">详情</el-button>
@@ -316,12 +316,27 @@ function operatorText(row) {
 }
 
 .alog-url {
-  display: inline-flex;
-  align-items: center;
+  display: flex;
+  align-items: flex-start;
   gap: var(--space-2);
+  width: 100%;
   font-size: var(--fs-xs);
   color: var(--color-text-2);
+}
+
+/* 接口地址可能很长，允许换行完整展示，不再单行省略 */
+.alog-url__text {
+  min-width: 0;
   word-break: break-all;
+}
+
+/* 日志内容需要完整可读：放开列表通用的单行省略，避免只能靠左右滑动查看 */
+.alog-table :deep(.record-cell__primary),
+.alog-table :deep(.record-cell__secondary) {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .alog-method {
